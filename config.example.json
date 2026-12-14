@@ -1,0 +1,5 @@
+{
+  "apps": ["Google Chrome"],
+  "secretDirs": [".my-agent", "Library/Application Support/MyAgentApp"],
+  "protectDirs": ["Library/Application Support/MyAgentApp"]
+}
