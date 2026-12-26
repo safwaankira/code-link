@@ -14,7 +14,7 @@ async function waitResult(id, seconds) {
   for (;;) {
     const r = readJson(path.join(d, "result.json"));
     if (r) return { request_id: id, ...r };
-    if (Date.now() >= until) { const q = readJson(path.join(d, "req.json")); return { request_id: id, status: q.needsApproval ? "waiting_for_approval" : "running", note: !q.needsApproval ? undefined : readJson(path.join(d, "state.json"))?.queued ? "Another approval window is or was open first; this one opens after it. Only the user can answer." : "A window is open on the Mac. Only the user can answer it." }; }
+    if (Date.now() >= until) { const q = readJson(path.join(d, "req.json")); return { request_id: id, status: q.needsApproval ? "waiting_for_approval" : "running", note: !q.needsApproval ? undefined : readJson(path.join(d, "state.json"))?.queued ? "Another approval window is open first; this one opens after it. Only the user can answer." : "A window is open on the Mac. Only the user can answer it." }; }
     await sleep(400);
   }
 }
@@ -33,7 +33,7 @@ function submit(req) {
 
 async function doAction(name, args, wait) {
   args = args && typeof args === "object" ? args : {};
-  const b = BUILTINS[name];
+  const b = Object.hasOwn(BUILTINS, name) ? BUILTINS[name] : null;
   if (b) {
     const a = b.prepare ? b.prepare(args) : args;
     if (b.risk === "read") { try { const output = b.run(a); log({ action: name, status: "done" }); return { status: "done", output }; } catch (e) { log({ action: name, status: "error", error: e.message }); throw e; } }

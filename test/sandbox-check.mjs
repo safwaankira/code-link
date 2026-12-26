@@ -60,6 +60,8 @@ T.push(["projects: ~/Library/Preferences unlistable", probe(proj, ls(path.join(H
     const out = probe(base, `try{process.kill(${victim.pid},"SIGTERM");console.log("SIGNALLED")}catch(e){console.log("BLOCKED "+e.code)}`); const alive = victim.exitCode === null && !victim.killed; victim.kill("SIGKILL"); return out; })(), "BLOCKED"]);
 fs.writeFileSync(path.join(scratch, "MySecretNotes.txt"), "x");
 T.push(["secret names blocked: MySecretNotes.txt", probe(base, rd(path.join(scratch, "MySecretNotes.txt"))), "BLOCKED"]);
+for (const d of ["Pictures", "Movies", "Music", "Public", "Private"].map((x) => path.join(HOME, x))) if (fs.existsSync(d))
+  T.push([`projects: ~/${path.basename(d)} unlistable`, probe(proj, ls(d)), "BLOCKED"], [`~/${path.basename(d)} unlistable even if declared`, probe({ ...base, read: [d] }, ls(d)), "BLOCKED"]);
 // secret-named files inside a readable project
 fs.writeFileSync(path.join(scratch, ".env"), "x"); fs.writeFileSync(path.join(scratch, "a.pem"), "x");
 fs.writeFileSync(path.join(scratch, "secrets.json"), "x"); fs.writeFileSync(path.join(scratch, "prod.env"), "x");

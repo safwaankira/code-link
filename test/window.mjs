@@ -17,7 +17,7 @@ assert.deepEqual(view("empty").blocks[0].lines, ["Nothing"]);
 // Claude's text can't become markup, hide characters or flip direction
 const evil = describe({ kind: "activate", action: "x" }, { ...SAMPLES.activate[1], description: '<img src=x onerror=1>\u202Egnp', code: "</pre><script>1</script>\u200b" });
 const h = page(evil); assert.ok(!h.includes("<img") && !h.includes("<script>1") && !/[\u202e\u200b]/.test(h)); assert.ok(h.includes("\\u{202e}") && h.includes("\\u{200b}"));
-assert.equal(visible("a\u00a0b\u0007\n"), "a\\u{a0}b\\u{7}\\u{a}"); assert.equal(visible("a\n\tb", true), "a\n\tb");
+assert.equal(visible("a\u00a0b\u0007\n"), "a\\u{a0}b\\u{7}\\u{a}"); assert.equal(visible("x\ufe0f\u3164\u2800"), "x\\u{fe0f}\\u{3164}\\u{2800}"); assert.equal(visible("a\n\tb", true), "a\n\tb");
 const args = describe({ kind: "run", action: "x", args: { '"><b>': "</div>\u2066" } }, SAMPLES.run[1]); assert.ok(!page(args).includes("<b>\"") && !page(args).includes("</div>\u2066"));
 // the plain dialog shows everything or nothing
 assert.ok(plain(view("connector")).includes("(!) Internet")); assert.equal(plain(view("long")), null); assert.equal(plain(view("activate")), null);

@@ -26,7 +26,7 @@ try {
   assert.ok(Array.isArray((await D.call("mac_do", { action: "processes", args: { query: "node" } })).output));
   assert.ok((await D.call("mac_do", { action: "processes", args: { query: "a; rm -rf /" } })).error);
   const list = (await D.call("mac_do", { action: "mcp_list" })).output; assert.equal(list[0].name, "old"); assert.ok(!JSON.stringify(list).includes("s3cret"));
-  assert.match((await D.call("mac_do", { action: "rm_everything" })).error, /no such action/);
+  for (const no of ["rm_everything", "toString"]) assert.match((await D.call("mac_do", { action: no })).error, /no such action/);
 
   // change actions: denied leaves the config alone; allowed backs it up and edits it; bad paths never reach a dialog
   assert.equal((await D.call("mac_do", { action: "mcp_register", args: { name: "new-one", script } })).status, "denied");
@@ -105,7 +105,8 @@ try {
   assert.equal(run({ kind: "run", action: "double_it", args: { n: 1 }, key: "evolved:double_it", specHash: act.specHash, needsApproval: false }, "deny").status, "denied");
   assert.equal(run({ kind: "run", action: "restart_app", args: { app: "Claude" }, key: "restart_app:Claude", needsApproval: false }, "deny").status, "denied");
   // an unreadable approvals file is an error, never "no approvals yet"
-  { const keep = fs.readFileSync(regFile); fs.writeFileSync(regFile, "{"); assert.match((await A.call("mac_retire", { name: "double_it" })).error, /can't be read/); assert.equal(fs.readFileSync(regFile, "utf8"), "{"); fs.writeFileSync(regFile, keep); }
+  { const keep = fs.readFileSync(regFile); fs.writeFileSync(regFile, "{"); assert.match((await A.call("mac_retire", { name: "double_it" })).error, /can't be read/); assert.equal(fs.readFileSync(regFile, "utf8"), "{");
+    for (const odd of ["[]", "null", '{"allow":"x"}']) { fs.writeFileSync(regFile, odd); assert.match((await A.call("mac_retire", { name: "double_it" })).error, /can't be read/); } fs.writeFileSync(regFile, keep); }
   fs.mkdirSync(path.join(root, "Pictures"), { recursive: true });
   assert.match((await D.call("mac_propose", { name: "pics_it", description: "Wants to read the Pictures folder.", risk: "read", read: [path.join(root, "Pictures")], code })).error, /blocked location/);
   const listed = await D.call("mac_actions"); assert.equal(listed.evolved[0].name, "double_it"); assert.equal(listed.builtin.length, 6); assert.equal(listed.proposals.length, 0);

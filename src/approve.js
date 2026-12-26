@@ -16,6 +16,7 @@ const finish = (result) => { writeJson(path.join(dir, "result.json"), { ...resul
 function takeTurn() {
   const fd = lockFile("window.lock", 7200, 500, () => writeJson(path.join(dir, "state.json"), { queued: true }));
   if (fd === null) finish({ status: "expired", note: "other approval windows stayed open for an hour" });
+  fs.rmSync(path.join(dir, "state.json"), { force: true });
   return fd;
 }
 function ask(view) {
@@ -26,7 +27,7 @@ function ask(view) {
   fs.rmSync(file, { force: true });
   const answer = (r.stdout || "").trim();
   if (["allow", "remember", "expired", "deny"].includes(answer)) return answer;
-  log({ action: req.action, kind: "window", status: "error", error: `the window did not open: ${(r.stderr || answer || "no output").trim().slice(0, 300)}` });
+  log({ action: req.action, kind: "window", status: "error", error: `${answer === "failed" ? "the window did not open" : "the window closed without an answer"}: ${(r.stderr || answer || "no output").trim().slice(0, 300)}` });
   // Only a window that never appeared may fall back. One that was up and then died, hung or was killed got no answer, so that is a no.
   if (answer !== "failed") return "deny";
   // Fall back to the system dialog, which offers no "don't ask again".
@@ -60,7 +61,7 @@ try {
     if (mustAsk()) { // another request may have been answered with "don't ask again" while this one waited
       const meta = req.kind === "activate" ? proposal() : builtin ? connectorNow(req.args.name) : action();
       if (req.kind === "activate" && !meta) finish({ status: "error", error: changed });
-      builtin?.check?.(req.args);
+      builtin?.check?.(req.args, meta);
       const view = describe(req, meta), answer = ask(view);
       if (answer === "expired") finish({ status: "expired", note: "nobody answered the window in time" });
       if (!["allow", "remember"].includes(answer)) finish({ status: "denied" });

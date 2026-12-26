@@ -54,7 +54,9 @@ const REG = path.join(MAC, "registry.json");
 export function registry() {
   let text; try { text = fs.readFileSync(REG, "utf8"); } catch (e) { if (e.code === "ENOENT") return { allow: {}, actions: {} }; throw e; }
   let r; try { r = JSON.parse(text); } catch { throw new Error("the approvals file (~/.code-link/mac/registry.json) can't be read; nothing was done"); }
-  return { ...r, allow: r.allow || {}, actions: r.actions || {} };
+  const plainObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+  if (!plainObj(r) || ![r.allow ?? {}, r.actions ?? {}].every(plainObj)) throw new Error("the approvals file (~/.code-link/mac/registry.json) can't be read; nothing was done");
+  return { ...r, allow: r.allow ?? {}, actions: r.actions ?? {} };
 }
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 // Takes an exclusive lock on a file and returns its handle, or null after giving up. macOS ties the lock to the open file,
@@ -126,9 +128,9 @@ export function connectorNow(name) {
   const s = (readJson(CONFIG)?.mcpServers || {})[name];
   if (!s || typeof s !== "object") return null;
   const args = Array.isArray(s.args) ? s.args.map(String) : [], short = (x) => (x.startsWith(HOME + "/") ? "~" + x.slice(HOME.length) : x);
-  const safe = (x, i) => !(i > 0 && /^-.*(key|token|secret|pass|auth)/i.test(args[i - 1])) && !x.includes("=") && !x.includes("://") && (x.startsWith("/") || /^[@\w./:-]{1,80}$/.test(x) && !/[A-Za-z0-9_-]{24,}/.test(x));
+  const safe = (x, i) => !(i > 0 && /^-.*(key|token|secret|pass|auth)/i.test(args[i - 1])) && !x.includes("=") && !x.includes("://") && (x.startsWith("/") || /^[@\w./:-]{1,80}$/.test(x) && (/^@?[a-z]+([-/.][a-z]+)*$/.test(x) || !/[A-Za-z0-9_-]{24,}/.test(x)));
   const lines = [s.command ? short(String(s.command)) : null, ...args.map((x, i) => (safe(x, i) ? short(x) : "(hidden, may be private)"))].filter(Boolean);
-  if (s.url) { try { lines.push(new URL(s.url).origin); } catch { lines.push("(an address)"); } }
+  if (s.url) { try { const o = new URL(s.url).origin; lines.push(o === "null" ? "(an address)" : o); } catch { lines.push("(an address)"); } }
   return { lines: lines.length ? lines : ["(no command)"], lost: [...Object.keys(s.env || {}), ...Object.keys(s).filter((k) => !["command", "args", "env", "url", "type"].includes(k))], hash: sha(JSON.stringify(s)) };
 }
 // The folder that holds each registered server's code: its project folder, or for servers installed under a dot-folder the nearest package folder.
@@ -189,14 +191,14 @@ export const BUILTINS = {
       return { name: a.name, script, replace: !!a.replace, fileSha: sha(fs.readFileSync(script)), was: now && now.hash }; },
     key: () => null,
     // Run before the window opens and again after the click, so what was shown is what happens.
-    check: (a) => { if (sha(fs.readFileSync(a.script)) !== a.fileSha) throw new Error("the script changed after approval was requested; nothing was registered");
-      if ((connectorNow(a.name)?.hash || null) !== a.was) throw new Error("this connector changed after approval was requested; nothing was registered"); },
+    check: (a, now = connectorNow(a.name)) => { if (sha(fs.readFileSync(a.script)) !== a.fileSha) throw new Error("the script changed after approval was requested; nothing was registered");
+      if ((now?.hash || null) !== a.was) throw new Error("this connector changed after approval was requested; nothing was registered"); },
     run: (a) => { BUILTINS.mcp_register.check(a);
       const c = loadConfig(); c.mcpServers[a.name] = { command: "node", args: [a.script] }; return { registered: a.name, backup: saveConfig(c), note: "restart the Claude app to load it" }; } },
   mcp_unregister: { risk: "change", description: "Remove a local MCP server from the Claude desktop app (config is backed up first).",
     inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
     prepare: (a) => { const now = connectorNow(mcpName(a.name)); if (!now) throw new Error(`"${a.name}" is not registered`); return { name: a.name, was: now.hash }; }, key: () => null,
-    check: (a) => { if (connectorNow(a.name)?.hash !== a.was) throw new Error("this connector changed after approval was requested; nothing was removed"); },
+    check: (a, now = connectorNow(a.name)) => { if (now?.hash !== a.was) throw new Error("this connector changed after approval was requested; nothing was removed"); },
     run: (a) => { BUILTINS.mcp_unregister.check(a); const c = loadConfig(); delete c.mcpServers[a.name]; return { removed: a.name, backup: saveConfig(c) }; } },
   restart_app: { risk: "change", description: `Quit and reopen one of: ${APPS.join(", ")}.`,
     inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string", enum: APPS } } },
@@ -214,7 +216,7 @@ export function evolvedActions() {
 
 // What a proposed action asks for. Everything here is shown in the approval window and pinned by specHash.
 const CMD_ROOTS = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/opt/homebrew/bin/", "/Applications/"];
-const CMD_NEVER = new Set(["osascript", "osacompile", "open", "launchctl", "security", "sudo", "ssh", "scp", "sftp", "su", "login", "shortcuts", "automator", "crontab", "at", "defaults", "tccutil", "kill", "killall", "pkill", "diskutil", "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);
+const CMD_NEVER = new Set(["osascript", "osacompile", "open", "launchctl", "security", "sudo", "ssh", "scp", "sftp", "su", "login", "shortcuts", "automator", "crontab", "at", "batch", "defaults", "tccutil", "kill", "killall", "pkill", "diskutil", "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);
 const REAL_ROOTS = [...CMD_ROOTS, "/opt/homebrew/", "/System/"]; // Homebrew programs are links into its own folder
 // The real file behind a program path. macOS paths ignore case and links can point anywhere, so both names are checked, when proposed and on every run.
 export function commandFile(c) {

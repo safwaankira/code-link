@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { HOME } from "./mac-core.js";
 
 // Invisible and direction-changing characters are spelled out, so text can't look like something it isn't.
-export const visible = (s, keepLines = false) => String(s).replace(/[\p{C}\p{Zl}\p{Zp}]|[^\S \n\t]/gu, (c) => (keepLines && (c === "\n" || c === "\t") ? c : `\\u{${c.codePointAt(0).toString(16)}}`));
+export const visible = (s, keepLines = false) => String(s).replace(/[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\S \n\t]/gu, (c) => (keepLines && (c === "\n" || c === "\t") ? c : `\\u{${c.codePointAt(0).toString(16)}}`));
 const tilde = (p) => (p === HOME || p.startsWith(HOME + "/") ? "~" + p.slice(HOME.length) : p);
 const row = (label, mark, text, paths) => ({ label, mark, text, paths });
 const NONE = "none", ON = "on", WARN = "warn";
@@ -89,25 +89,25 @@ const CSS = `
 @media (prefers-contrast:more){:root{--mut:var(--ink);--sub:var(--ink);--line:var(--ink);--edge2:var(--ink)}}
 *{box-sizing:border-box}html,body{margin:0;height:100%}
 body{font:16px/24px -apple-system,sans-serif;background:var(--bg);color:var(--ink);display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;cursor:default;overflow:hidden}
-header{flex:none;background:var(--head);color:var(--headink);padding:22px 32px;border-bottom:3px solid #16181d}
-.tag{display:grid;grid-template-columns:1fr 30px 1fr;align-items:center;font-size:14px;margin-bottom:12px}.tag b{font-weight:700}.tag span{text-align:right}
+header{flex:none;background:var(--head);color:var(--headink);padding:18px 32px 20px;border-bottom:3px solid #16181d}
+.tag{display:grid;grid-template-columns:1fr 30px 1fr;align-items:center;font-size:14px;margin-bottom:10px}.tag b{font-weight:700}.tag span{text-align:right}
 .hole{width:30px;height:30px;border-radius:50%;background:#8a8f98;border:6px solid #16181d}
-h1{margin:0 0 12px;font-size:32px;line-height:1.12;font-weight:800;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}header p{margin:0;font-size:15px;line-height:1.45;color:var(--headsub)}
-@media (prefers-color-scheme:dark){header{border-top:8px solid #ffd21f;border-bottom:0;padding-top:18px}.hole{background:#1e2127;border-color:#ffd21f}}
-main{flex:1 1 auto;min-height:0;overflow-y:auto;padding:20px 32px 0}main>*{margin:0 0 18px}
-dl{border-bottom:1px solid var(--line)}dl>div{display:grid;grid-template-columns:26px 88px minmax(0,1fr);gap:12px;padding:11px 0;border-top:1px solid var(--line)}dl svg{width:24px;height:24px}
+h1{margin:0 0 10px;font-size:32px;line-height:1.12;font-weight:800;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}header p{margin:0;font-size:15px;line-height:1.45;color:var(--headsub)}
+@media (prefers-color-scheme:dark){header{border-top:8px solid #ffd21f;border-bottom:0;padding-top:14px}.hole{background:#1e2127;border-color:#ffd21f}}
+main{flex:1 1 auto;min-height:0;overflow-y:auto;padding:16px 32px 0}main>*{margin:0 0 16px}
+dl{border-bottom:1px solid var(--line)}dl>div{display:grid;grid-template-columns:26px 88px minmax(0,1fr);gap:12px;padding:9px 0;border-top:1px solid var(--line)}dl svg{width:24px;height:24px}
 dt{font-weight:700}dd{margin:0;overflow-wrap:anywhere}.none{color:var(--mut)}.warn{color:var(--red)}dd code{display:block;font:13px/1.5 var(--mono);color:var(--mut)}dd code.big{font:inherit;color:inherit}
 h2{margin:0 0 6px;font-size:14px;line-height:1.4;font-weight:700}.box{background:var(--box);border-radius:8px;padding:11px 14px;font:13.5px/1.6 var(--mono);overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}.box:not(.prose),dd code,pre{direction:ltr;unicode-bidi:bidi-override}.prose{font:15px/1.5 -apple-system,sans-serif}
 .alert{padding:12px 14px;border-radius:8px;background:var(--redbg);color:var(--red);font-size:15px;line-height:1.45;font-weight:600}.note{font-size:14.5px;line-height:1.45;color:var(--sub)}
 .bar{display:flex;justify-content:space-between;align-items:center;gap:16px}.bar span{font-size:13px;line-height:1.4;text-align:right;color:var(--mut)}
 pre{margin:12px 0 0;height:236px;overflow:auto;background:var(--box);border-radius:8px;padding:12px 14px;font:12.5px/1.55 var(--mono);-webkit-user-select:text;user-select:text}
-footer{flex:none;padding:0 32px 22px}footer.more{border-top:1px solid var(--line);padding-top:16px}
+footer{flex:none;padding:0 32px 18px}footer.more{border-top:1px solid var(--line);padding-top:16px}
 label{display:flex;gap:12px;align-items:flex-start;font-size:15px;line-height:22px;margin-bottom:18px}input{width:20px;height:20px;margin:1px 0 0;flex:none;accent-color:var(--ink)}
 .go{display:flex;gap:10px}button{font:700 16px -apple-system,sans-serif;border:2px solid var(--ink);border-radius:9px;background:var(--bg);color:var(--ink);min-height:46px;padding:6px 12px}.go button{flex:1}
 #deny{background:var(--ink);color:var(--bg)}#show{flex:none;min-height:40px;padding:0 16px;font-size:15px;font-weight:600;border-color:var(--edge2)}
 button[aria-disabled=true]{color:var(--mut);border-color:var(--line)}button:active{opacity:.75}
 :focus-visible{outline:3px solid #2f80ff;outline-offset:2px}
-#time{margin:14px 0 0;font-size:13px;line-height:1.5;color:var(--mut);font-variant-numeric:tabular-nums}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}`;
+#time{margin:12px 0 0;font-size:13px;line-height:1.5;color:var(--mut);font-variant-numeric:tabular-nums}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}`;
 
 // Runs inside the window. Allow stays locked until the window has been in front for two seconds and everything has been scrolled into view.
 const SCRIPT = `
@@ -129,7 +129,8 @@ const focus=()=>{if(!front)front=Date.now();$("live").textContent=""},blur=()=>{
 addEventListener("focus",focus);addEventListener("blur",blur);
 $("deny").onclick=()=>say("deny");
 // A press that began before Allow unlocked, or a held key, never counts.
-addEventListener("pointerdown",()=>{early=!ready()},true);addEventListener("keydown",(e)=>{early=e.repeat||!ready()},true);
+addEventListener("pointerdown",()=>{early=!ready()},true);addEventListener("keydown",(e)=>{if(!e.repeat)early=!ready();else if(e.key==="Enter")early=true},true);
+for(const t of ["pointerup","keyup"])addEventListener(t,()=>setTimeout(()=>{early=false},0),true);
 $("allow").onclick=(e)=>{if(e.isTrusted&&!early&&ready())say($("rem")&&$("rem").checked?"remember":"allow")};
 addEventListener("keydown",(e)=>{const t=document.activeElement;
  if(e.key==="Escape"||(e.key==="Enter"&&t!==$("allow")&&t!==$("show"))){e.preventDefault();if(!e.repeat&&front&&Date.now()-front>=1000)say("deny")}
