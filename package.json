@@ -1,13 +1,13 @@
 {
   "name": "@safwaankira/code-link",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "MCP server: drive Claude Code on your Mac from Claude chat, plus a sandboxed Mac toolbox Claude extends with your approval.",
   "type": "module",
   "bin": {
     "code-link": "src/index.js"
   },
   "scripts": {
-    "test": "node test/smoke.mjs && node test/mac.mjs"
+    "test": "node test/smoke.mjs && node test/mac.mjs && node test/window.mjs"
   },
   "engines": {
     "node": ">=20"

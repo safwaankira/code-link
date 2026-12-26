@@ -36,7 +36,8 @@ export const USER = (() => {
 })();
 const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x && !x.includes("..") && !path.isAbsolute(x)).map((x) => x.replace(/\/+$/, "")) : []);
 const APPS = [...new Set(["Claude", ...(Array.isArray(USER.apps) ? USER.apps.filter((x) => typeof x === "string" && /^[\w .\-]{1,60}$/.test(x)) : [])])];
-const BLOCKED_TOP = new Set(["library", "applications", "desktop", "documents", "downloads"]);
+const MEDIA_TOP = ["pictures", "movies", "music", "public", "private"]; // never readable or writable by an action, even one switched on before this list grew
+const BLOCKED_TOP = new Set(["library", "applications", "desktop", "documents", "downloads", ...MEDIA_TOP]);
 // Evolved actions can never read or write these, whatever they declare.
 // Paths are relative to the home folder; add your own with "secretDirs" in config.json.
 const SECRET_DIRS = [...new Set([".ssh", ".gnupg", ".aws", ".config", ".code-link", ".claude", ".mcp-auth", ".fly", ".netlify", ".docker", ".npmrc", ".codex", ".gemini", ".kube",
@@ -95,6 +96,15 @@ export function mcpServerRoots() {
   }
   return [...roots];
 }
+// A registered connector as the approval window shows it: its command, and the names (never values) of settings that would be lost.
+export function connectorNow(name) {
+  const s = (readJson(CONFIG)?.mcpServers || {})[name];
+  if (!s || typeof s !== "object") return null;
+  const args = Array.isArray(s.args) ? s.args : [], rest = args.filter((x) => !(typeof x === "string" && x.startsWith("/") && !x.includes("="))).length;
+  const command = String(s.command || "").startsWith("/") ? [s.command] : [];
+  const lines = [...command, ...args.filter((x) => typeof x === "string" && x.startsWith("/") && !x.includes("="))].map((x) => (x.startsWith(HOME + "/") ? "~" + x.slice(HOME.length) : x));
+  return { lines: lines.length ? lines : [String(s.command || "unknown")], lost: [...Object.keys(s.env || {}), ...(rest ? [`${rest} start-up option${rest > 1 ? "s" : ""}`] : [])], hash: sha(JSON.stringify(s)) };
+}
 // The folder that holds each registered server's code: its project folder, or for servers installed under a dot-folder the nearest package folder.
 export function mcpServerCodeDirs() {
   const c = readJson(CONFIG); const dirs = new Set();
@@ -132,7 +142,8 @@ export function jobSandboxProfile() {
 }
 export const inMcpServerRoot = (dir) => mcpServerRoots().find((r) => { const rel = path.relative(r.toLowerCase(), dir.toLowerCase()); return !rel.startsWith("..") && !path.isAbsolute(rel); });
 
-// risk "read": runs at once. risk "change": the user approves in a dialog on the Mac (or has chosen Always allow for that exact key).
+// risk "read": runs at once. risk "change": the user approves in a window on the Mac (or has ticked "Don't ask again" for that exact key).
+// key: null means it asks every time. Connectors run without a sandbox, so changing them can never be pre-approved.
 export const BUILTINS = {
   info: { risk: "read", description: "macOS, Node and Claude Code versions, free disk space, uptime.", inputSchema: { type: "object", properties: {} },
     run: () => ({ macos: IS_MAC ? sh("sw_vers", ["-productVersion"]) : null, node: process.version, claude_code: sh([path.join(HOME, ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find((p) => fs.existsSync(p)) || "claude", ["--version"]),
@@ -147,20 +158,21 @@ export const BUILTINS = {
       args: (s.args || []).map((x) => (typeof x === "string" && x.startsWith("/") && !x.includes("=") ? x : "<hidden>")), has_env: !!s.env })) },
   mcp_register: { risk: "change", description: "Register a local Node MCP server in the Claude desktop app (config is backed up first). Takes effect after the app restarts.",
     inputSchema: { type: "object", required: ["name", "script"], properties: { name: { type: "string" }, script: { type: "string", description: "The server's .js file inside a project folder, e.g. ~/my-server/src/index.js" }, replace: { type: "boolean", default: false } } },
-    prepare: (a) => { const script = projectFile(a.script); return { name: mcpName(a.name), script, replace: !!a.replace, fileSha: sha(fs.readFileSync(script)) }; },
-    key: (a) => `mcp_register:${a.name}:${a.script}:${a.fileSha}:${a.replace}`,
-    describe: (a) => `${a.replace ? "Replace" : "Add"} MCP server "${a.name}" in the Claude desktop app.\nIt will run: node ${a.script}\n(file fingerprint ${a.fileSha.slice(0, 12)})`,
+    prepare: (a) => { const script = projectFile(a.script); const now = connectorNow(mcpName(a.name));
+      if (now && !a.replace) throw new Error(`"${a.name}" is already registered; pass replace: true to change it`);
+      return { name: a.name, script, replace: !!a.replace, fileSha: sha(fs.readFileSync(script)), was: now && now.hash }; },
+    key: () => null,
     run: (a) => { if (sha(fs.readFileSync(a.script)) !== a.fileSha) throw new Error("the script changed after approval was requested; nothing was registered");
-      const c = loadConfig(); if (c.mcpServers[a.name] && !a.replace) throw new Error(`"${a.name}" is already registered; pass replace: true to change it`);
-      c.mcpServers[a.name] = { command: "node", args: [a.script] }; return { registered: a.name, backup: saveConfig(c), note: "restart the Claude app to load it" }; } },
+      if ((connectorNow(a.name)?.hash || null) !== a.was) throw new Error("this connector changed after approval was requested; nothing was registered");
+      const c = loadConfig(); c.mcpServers[a.name] = { command: "node", args: [a.script] }; return { registered: a.name, backup: saveConfig(c), note: "restart the Claude app to load it" }; } },
   mcp_unregister: { risk: "change", description: "Remove a local MCP server from the Claude desktop app (config is backed up first).",
     inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
-    prepare: (a) => ({ name: mcpName(a.name) }), key: (a) => `mcp_unregister:${a.name}`, describe: (a) => `Remove MCP server "${a.name}" from the Claude desktop app.`,
-    run: (a) => { const c = loadConfig(); if (!c.mcpServers[a.name]) throw new Error(`"${a.name}" is not registered`); delete c.mcpServers[a.name]; return { removed: a.name, backup: saveConfig(c) }; } },
+    prepare: (a) => { const now = connectorNow(mcpName(a.name)); if (!now) throw new Error(`"${a.name}" is not registered`); return { name: a.name, was: now.hash }; }, key: () => null,
+    run: (a) => { if (connectorNow(a.name)?.hash !== a.was) throw new Error("this connector changed after approval was requested; nothing was removed"); const c = loadConfig(); delete c.mcpServers[a.name]; return { removed: a.name, backup: saveConfig(c) }; } },
   restart_app: { risk: "change", description: `Quit and reopen one of: ${APPS.join(", ")}.`,
     inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string", enum: APPS } } },
     prepare: (a) => { if (!APPS.includes(a.app)) throw new Error(`app must be one of: ${APPS.join(", ")}`); return { app: a.app }; },
-    key: (a) => `restart_app:${a.app}`, describe: (a) => `Quit and reopen ${a.app}.`,
+    key: (a) => `restart_app:${a.app}`,
     run: (a) => { if (!IS_MAC) return { skipped: "not macOS" };
       spawn("/bin/sh", ["-c", 'sleep 2; /usr/bin/osascript -e "tell application \\"$0\\" to quit"; sleep 8; /usr/bin/open -a "$0"', a.app], { detached: true, stdio: "ignore" }).unref();
       return { restarting: a.app, note: "back in about 15 seconds" }; } },
@@ -171,7 +183,7 @@ export function evolvedActions() {
   return Object.entries(reg.actions).map(([name, m]) => ({ name, ...m, file: path.join(DIR.actions, `${name}.mjs`) }));
 }
 
-// What a proposed action asks for. Everything here is shown in the activation dialog and pinned by specHash.
+// What a proposed action asks for. Everything here is shown in the approval window and pinned by specHash.
 const CMD_ROOTS = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/opt/homebrew/bin/", "/Applications/"];
 const CMD_NEVER = new Set(["osascript", "osacompile", "open", "launchctl", "security", "sudo", "ssh", "scp", "sftp", "su", "login", "shortcuts", "automator", "crontab", "at", "defaults", "tccutil", "kill", "killall", "pkill", "diskutil", "sh", "bash", "zsh"]);
 export function buildSpec(a) {
@@ -190,13 +202,13 @@ export function buildSpec(a) {
   for (const p of [...(read === "projects" ? [] : read), ...write]) if (!/^[\x20-\x7e]+$/.test(p) || p.includes('"') || p.length > 100) throw new Error(`folder path must be plain ASCII, at most 100 characters: ${clip(p, 60)}`);
   const spec = { description: a.description.trim(), inputSchema: a.input_schema && typeof a.input_schema === "object" ? a.input_schema : { type: "object", properties: {} },
     risk: a.risk, network: !!a.network, read, write, commands, sha256: sha(a.code) };
-  if (accessLines(spec).join("\n").length > 700) throw new Error("the action asks for too much to show clearly in the approval dialog; ask for fewer folders or programs");
+  if (accessLines(spec).join("\n").length > 900) throw new Error("the action asks for too much to show clearly in the approval window; ask for fewer folders or programs");
   return { ...spec, specHash: sha(JSON.stringify(spec)) };
 }
 export const specHashOf = (m) => sha(JSON.stringify({ description: m.description, inputSchema: m.inputSchema, risk: m.risk, network: m.network, read: m.read, write: m.write, commands: m.commands, sha256: m.sha256 }));
 export const accessLines = (m) => [
-  `Risk: ${m.risk === "read" ? "read only. Runs without asking." : "makes changes. Asks before each run unless you choose Always allow."}`,
-  `Can read: ${m.read === "projects" ? "all project folders (not keys, .env or secret-named files, or app data)" : m.read.length ? m.read.join(", ") : "nothing in your home folder"}`,
+  `Risk: ${m.risk === "read" ? "read only. Runs without asking." : "makes changes. Asks before each run unless you tick Don't ask again."}`,
+  `Can read: ${m.read === "projects" ? "most of the home folder (not Library, Desktop, Documents, Downloads, Pictures, Movies, Music, Public, Private, hidden folders, keys or secret-named files)" : m.read.length || m.write.length ? [...new Set([...m.read, ...m.write])].join(", ") : "nothing in your home folder"}`,
   `Can write: ${m.write.length ? m.write.join(", ") : "nothing (only its own temp folder)"}`,
   `Can run: ${m.commands.length ? m.commands.join(", ") : "no other programs"}`,
   `Network: ${m.network ? "yes" : "no"}`];
@@ -223,6 +235,7 @@ export function sandboxProfile(m, scratch, node) {
     `(deny file-read* (require-all (vnode-type REGULAR-FILE) (regex #"^${rx(HOME)}/[^/]*$")))`, // loose files sitting directly in the home folder
     ...[...BLOCKED_TOP].map((t) => `(deny file-read* (regex #"^${rx(HOME)}/${ci(t)}(/|$)"))`));
   else for (const r of [...m.read, ...m.write]) L.push(`(allow file-read* (subpath ${q(r)}))`);
+  for (const t of MEDIA_TOP) L.push(`(deny file-read* file-write* (regex #"^${rx(HOME)}/${ci(t)}(/|$)"))`);
   const ext = ["pem", "p12", "pfx", "keystore", "key", "env"].map(ci).join("|"), ids = ["rsa", "ed25519", "ecdsa", "dsa"].map(ci).join("|"), rc = ["npmrc", "netrc", "pypirc"].map(ci).join("|");
   L.push(`(deny file-read* (regex #"/${ci(".env")}[^/]*$") (regex #"/${ci(".key")}[^/]*$") (regex #"\\.(${ext})$") (regex #"/${ci("id_")}(${ids})[^/]*$") (regex #"/${ci(".git/config")}$") (regex #"/\\.(${rc})$") (regex #"/[^/]*(` + ["secret", "credential", "service-account", "mnemonic", "wallet", "keystore", "password"].map(ci).join("|") + "|" + ci("private") + "[-_]?" + ci("key") + ')[^/]*$"))');
   L.push(...SECRET_DIRS.map((d) => `(deny file-read* file-write* (subpath ${q(path.join(HOME, d))}))`), `(deny file-write* (subpath ${q(INSTALL)}))`,

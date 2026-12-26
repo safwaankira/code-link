@@ -5,7 +5,7 @@
 Code Link is a small MCP server (stdio, zero dependencies, MIT). It gives Claude chat two things:
 
 1. **Claude Code jobs:** start headless Claude Code runs in your project folders, check on them, continue them and stop them.
-2. **Mac Link:** a fixed menu of Mac chores that Claude can *extend*. When Claude hits a chore it can't do, it logs a wish, drafts a new action, and you approve it in a native macOS dialog. Approved actions are pinned by SHA-256 and run inside a `sandbox-exec` profile that, by default, gives them no network, no other programs, no writes outside a temp folder and nothing readable in your home folder.
+2. **Mac Link:** a fixed menu of Mac chores that Claude can *extend*. When Claude hits a chore it can't do, it logs a wish, drafts a new action, and you approve it in a window on your Mac. Approved actions are pinned by SHA-256 and run inside a `sandbox-exec` profile that, by default, gives them no network, no other programs, no writes outside a temp folder and nothing readable in your home folder.
 
 There is no "run any command" tool.
 
@@ -89,7 +89,7 @@ If the file can't be read, or has an unknown or invalid setting, jobs and approv
 - `npm test`: full protocol check with a fake `claude`.
 - `node test/real.mjs`: tiny live run against the real Claude Code.
 - `node test/sandbox-check.mjs`: on a Mac, probes the real sandbox and prints every check. Run it from Terminal: `sandbox-exec` can't nest, so it fails inside a Code Link job.
-- On a Mac, `test/mac.mjs` skips itself, because there it would touch the real Claude config and open real dialogs; it runs on Linux CI.
+- On a Mac, `test/mac.mjs` skips itself, because there it would touch the real Claude config and open real windows; it runs on Linux CI.
 
 Job logs live in `~/.code-link/jobs/<job_id>/`.
 
@@ -101,10 +101,11 @@ Mac chores from a fixed menu. There is no run-any-command tool.
 | --- | --- |
 | `mac_actions` | List built-in actions, approved evolved actions and waiting proposals |
 | `mac_do` | Run one action by name |
-| `mac_result` | Result of a request that was waiting on a dialog |
+| `mac_result` | Result of a request that was waiting for your answer |
 | `mac_wish` | Record a chore no action covers |
 | `mac_propose` | Save a new action as an inactive file |
-| `mac_activate` | Ask the user, in a dialog on the Mac, to switch a proposal on |
+| `mac_activate` | Ask the user, in a window on the Mac, to switch a proposal on |
+| `mac_ask_again` | Undo "Don't ask again" for an action |
 | `mac_retire` | Switch an evolved action off |
 | `mac_evolve` | Report of wishes, failures and usage, used to decide what to add or retire |
 
@@ -114,11 +115,23 @@ Built-in actions: `info`, `processes`, `mcp_list` (read) and `mcp_register`, `mc
 
 1. A chore with no matching action is recorded with `mac_wish`; failures and unknown-action attempts are logged automatically.
 2. `mac_evolve` reports them, and a new action is written with `mac_propose`. A proposal is only a file.
-3. `mac_activate` opens a dialog on the Mac. Only a click on Activate switches the action on. No tool can answer the dialog.
-4. An active action is pinned to exactly what was approved: its code and its declared access (SHA-256). If either changes, it refuses to run. "Always allow" for registering an MCP server is pinned to that file's content too.
-5. Evolved actions run in a macOS sandbox (`sandbox-exec`) and get only what the proposal declared and the dialog showed. By default: no network, no other programs, no writes outside a temp folder, nothing readable in the home folder. Keys, `.env` files, app data and this repo stay off-limits whatever is declared. `node test/sandbox-check.mjs` proves this on the Mac.
-6. "change" actions ask before each run (Deny / Allow once / Always allow). "read" actions run without asking.
+3. `mac_activate` opens a window on the Mac that lists what the action could read, change, run and reach online, and lets you read its code. Only a click on Switch on activates it. No Code Link tool can answer the window.
+4. An active action is pinned to exactly what was approved: its code and its declared access (SHA-256). If either changes, it refuses to run.
+5. Evolved actions run in a macOS sandbox (`sandbox-exec`) and get only what the proposal declared and the window showed. By default: no network, no other programs, no writes outside a temp folder, nothing readable in the home folder. Keys, `.env` files, app data, Pictures, Movies, Music, Public, Private and this repo stay off-limits whatever is declared. `node test/sandbox-check.mjs` proves this on the Mac.
+6. "change" actions ask before each run, unless you tick "Don't ask again". Tell Claude to ask again and it calls `mac_ask_again`. "read" actions run without asking. Adding, replacing or removing a connector asks every time, because connectors run without a sandbox.
 7. Claude Code jobs started in this repo, or in any folder that holds a registered MCP server, may only run in plan (read-only) mode. Evolved actions can never write there either. On macOS every job also runs under a sandbox profile that blocks writes to this repo, the approval files and config, registered MCP server folders, the Claude app's config folder, LaunchAgents, Claude Code's settings, `CLAUDE.md`, hooks, agents, commands, skills and plugins, `~/.local/bin` and `~/.local/share/claude` (where the claude binary lives), shell startup files, wherever the job was started. This is meant to stop a job or action from rewriting these limits or planting code or instructions that later runs or the Claude app would pick up. It covers the known places, not every possible one. Side effect: Claude Code can't update itself from inside a job.
+
+### The approval window
+
+- Deny is the default. Return, Esc or no answer for 5 minutes all count as Deny (the timer pauses while you read the code, for at most 30 minutes in all).
+- Allow unlocks only after the window has been in front for one second and you have scrolled through everything it says.
+- One window opens at a time, and at most five requests can wait.
+- Text written by Claude is labelled as Claude's. Hidden and direction-changing characters are spelled out, and inputs are shown in full.
+- The window is a local page with no network access, drawn by macOS (`osascript` and WebKit). If it can't open, a plain system dialog asks instead.
+
+It guards against Claude acting without your click through these tools. It can't stop other software that already controls your mouse or your user account.
+
+Look at the windows with sample requests: `node test/window-preview.mjs`. Nothing you click there runs.
 
 State and logs live in `~/.code-link/mac/` (`log.jsonl`, `wishes.jsonl`, `registry.json`).
 

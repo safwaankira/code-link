@@ -1,6 +1,6 @@
-// Mac Link checks (off-Mac, so dialogs are answered by MAC_LINK_TEST_APPROVE and there is no sandbox).
-if (process.platform === "darwin") { console.log("MAC SKIPPED: on a Mac the test overrides are off, so this would touch the real config and open real dialogs."); process.exit(0); }
-import { spawn } from "node:child_process";
+// Mac Link checks (off-Mac, so windows are answered by MAC_LINK_TEST_APPROVE and there is no sandbox).
+if (process.platform === "darwin") { console.log("MAC SKIPPED: on a Mac the test overrides are off, so this would touch the real config and open real windows."); process.exit(0); }
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,7 @@ function server(approve) {
   const call = async (name, args) => { const r = (await rpc("tools/call", { name, arguments: args || {} })).result; const t = r.content[0].text; return r.isError ? { error: t } : JSON.parse(t); };
   return { srv, call };
 }
-const D = server("Deny"), A = server("Allow once"), W = server("Always allow"), V = server("Activate");
+const D = server("deny"), A = server("allow"), W = server("remember");
 const script = path.join(root, "proj/src/index.js");
 try {
   assert.equal((await D.call("mac_do", { action: "info" })).status, "done");
@@ -38,17 +38,28 @@ try {
   assert.equal(c.mcpServers.old.env.SECRET, "s3cret"); assert.equal(c.preferences.a, 1); assert.ok(fs.existsSync(path.join(tmp, reg.output.backup)));
   assert.match((await A.call("mac_do", { action: "mcp_register", args: { name: "new-one", script } })).error, /already registered/);
   assert.ok((await A.call("mac_do", { action: "restart_app", args: { app: "Terminal" } })).error);
-  // Always allow sticks for that exact key only: a Deny server can now repeat it, but not a different one
+  // connectors are never pre-approved: "remember" counts as a single yes, and old saved approvals are ignored
   assert.equal((await W.call("mac_do", { action: "mcp_unregister", args: { name: "new-one" } })).status, "done");
-  await A.call("mac_do", { action: "mcp_register", args: { name: "new-one", script } });
-  assert.equal((await D.call("mac_do", { action: "mcp_unregister", args: { name: "new-one" } })).status, "done");
+  const regFile = path.join(data, "mac/registry.json");
+  fs.writeFileSync(regFile, JSON.stringify({ allow: { "mcp_unregister:old": true }, actions: {} }));
   assert.equal((await D.call("mac_do", { action: "mcp_unregister", args: { name: "old" } })).status, "denied");
-  assert.equal((await W.call("mac_do", { action: "mcp_register", args: { name: "pinned", script } })).status, "done");
-  await W.call("mac_do", { action: "mcp_unregister", args: { name: "pinned" } });
-  assert.equal((await D.call("mac_do", { action: "mcp_register", args: { name: "pinned", script } })).status, "done"); // same file: still allowed
-  await W.call("mac_do", { action: "mcp_unregister", args: { name: "pinned" } });
-  fs.writeFileSync(script, "// rewritten");
-  assert.equal((await D.call("mac_do", { action: "mcp_register", args: { name: "pinned", script } })).status, "denied"); // changed file: asks again
+  assert.deepEqual((await D.call("mac_actions")).dont_ask_again, []);
+  assert.match((await A.call("mac_do", { action: "mcp_unregister", args: { name: "nope" } })).error, /not registered/);
+  // "remember" sticks for that exact app only, and can be undone
+  assert.equal((await D.call("mac_do", { action: "restart_app", args: { app: "Claude" } })).status, "denied");
+  assert.equal((await W.call("mac_do", { action: "restart_app", args: { app: "Claude" } })).status, "done");
+  assert.equal((await D.call("mac_do", { action: "restart_app", args: { app: "Claude" } })).status, "done");
+  assert.deepEqual((await D.call("mac_actions")).dont_ask_again, ["restart_app:Claude"]);
+  assert.ok((await D.call("mac_ask_again", { key: "toString" })).error);
+  await D.call("mac_ask_again", { key: "restart_app:Claude" });
+  assert.equal((await D.call("mac_do", { action: "restart_app", args: { app: "Claude" } })).status, "denied");
+  // a connector or its file that changes while the window is open is refused
+  const run = (req) => { const d = path.join(data, "mac/requests", "r" + Math.random().toString(36).slice(2, 10)); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "req.json"), JSON.stringify(req));
+    spawnSync("node", [path.join(here, "../src/approve.js"), d], { env: { ...process.env, CODE_LINK_ROOT: root, CODE_LINK_HOME: data, CODE_LINK_TEST_CONFIG: config, MAC_LINK_TEST_APPROVE: "allow" } });
+    return JSON.parse(fs.readFileSync(path.join(d, "result.json"))); };
+  assert.match(run({ kind: "run", action: "mcp_unregister", args: { name: "old", was: "stale" }, key: null, needsApproval: true }).error, /changed after approval/);
+  assert.match(run({ kind: "run", action: "mcp_register", args: { name: "new-one", script: fs.realpathSync(script), replace: false, fileSha: "stale", was: null }, key: null, needsApproval: true }).error, /changed after approval/);
+  assert.ok(JSON.parse(fs.readFileSync(config, "utf8")).mcpServers.old);
   assert.ok((await D.call("mac_do", { action: "processes", args: { query: ".." } })).error);
 
   // evolution: wish -> propose -> (inactive) -> activate by user -> run -> tamper is refused -> retire
@@ -72,16 +83,22 @@ try {
   const helper = path.join(here, "../src/approve.js"); const pdir = path.join(data, "mac/proposals/double_it");
   const before = JSON.parse(fs.readFileSync(path.join(pdir, "meta.json")));
   const rd = path.join(data, "mac/requests/rswaptest1"); fs.mkdirSync(rd, { recursive: true });
-  fs.writeFileSync(path.join(rd, "req.json"), JSON.stringify({ id: "rswaptest1", kind: "activate", action: "double_it", specHash: before.specHash, needsApproval: true, dialogText: "x" }));
+  fs.writeFileSync(path.join(rd, "req.json"), JSON.stringify({ id: "rswaptest1", kind: "activate", action: "double_it", specHash: before.specHash, needsApproval: true }));
   await D.call("mac_propose", { name: "double_it", description: "Doubles a number (test action).", risk: "read", network: true, code });
-  const { spawnSync } = await import("node:child_process");
-  spawnSync("node", [helper, rd], { env: { ...process.env, CODE_LINK_ROOT: root, CODE_LINK_HOME: data, MAC_LINK_TEST_APPROVE: "Activate" } });
-  assert.match(JSON.parse(fs.readFileSync(path.join(rd, "result.json"))).error, /changed after the dialog/);
+  
+  spawnSync("node", [helper, rd], { env: { ...process.env, CODE_LINK_ROOT: root, CODE_LINK_HOME: data, MAC_LINK_TEST_APPROVE: "allow" } });
+  assert.match(JSON.parse(fs.readFileSync(path.join(rd, "result.json"))).error, /changed after you were asked/);
   assert.match((await D.call("mac_do", { action: "double_it", args: { n: 2 } })).error, /no such action/);
   await D.call("mac_propose", { name: "double_it", description: "Doubles a number (test action).", risk: "change", code, reason: "test" });
-  assert.equal((await V.call("mac_activate", { name: "double_it" })).status, "done");
+  assert.equal((await A.call("mac_activate", { name: "double_it" })).status, "done");
   assert.equal((await D.call("mac_do", { action: "double_it", args: { n: 2 } })).status, "denied"); // change-risk still asks per run
   assert.deepEqual((await A.call("mac_do", { action: "double_it", args: { n: 21 } })).output, { doubled: 42, hasFs: "function" });
+  assert.match((await A.call("mac_do", { action: "double_it", args: { n: "x".repeat(21000) } })).error, /too long to show/);
+  { // six waiting approvals is one too many
+    const ds = [...Array(5)].map((_, i) => path.join(data, "mac/requests", `rwait${i}abc`)); for (const d of ds) { fs.mkdirSync(d); fs.writeFileSync(path.join(d, "req.json"), JSON.stringify({ needsApproval: true })); }
+    assert.match((await A.call("mac_do", { action: "double_it", args: { n: 1 } })).error, /already waiting/); for (const d of ds) fs.rmSync(d, { recursive: true }); }
+  fs.mkdirSync(path.join(root, "Pictures"), { recursive: true });
+  assert.match((await D.call("mac_propose", { name: "pics_it", description: "Wants to read the Pictures folder.", risk: "read", read: [path.join(root, "Pictures")], code })).error, /blocked location/);
   const listed = await D.call("mac_actions"); assert.equal(listed.evolved[0].name, "double_it"); assert.equal(listed.builtin.length, 6); assert.equal(listed.proposals.length, 0);
   fs.appendFileSync(path.join(data, "mac/actions/double_it.mjs"), "\n// tampered");
   assert.match((await A.call("mac_do", { action: "double_it", args: { n: 1 } })).error, /changed since it was approved/);
@@ -90,4 +107,4 @@ try {
   assert.match((await A.call("mac_do", { action: "double_it", args: { n: 1 } })).error, /no such action/);
   // the bridge's own folder is read-only for jobs
   console.log("MAC ALL PASS");
-} finally { for (const s of [D, A, W, V]) s.srv.kill(); }
+} finally { for (const s of [D, A, W]) s.srv.kill(); }

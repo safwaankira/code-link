@@ -21,7 +21,7 @@ let A = server(), B, C, D;
 try {
   const init = await A.rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
   assert.equal(init.result.serverInfo.name, "code-link");
-  assert.equal((await A.rpc("tools/list")).result.tools.length, 14);
+  assert.equal((await A.rpc("tools/list")).result.tools.length, 15);
   assert.equal((await A.call("code_health", {})).ok, true);
 
   const a = await A.call("code_run", { prompt: "hello", cwd: proj, model: "sonnet", wait_seconds: 10 });

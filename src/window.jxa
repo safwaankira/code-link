@@ -1,0 +1,41 @@
+// Shows one approval page in a native window and prints the answer: deny, allow, remember, expired.
+// Run by approve.js with /usr/bin/osascript -l JavaScript. Prints "failed" if the page never appears, so approve.js can fall back.
+ObjC.import("Cocoa"); ObjC.import("WebKit");
+function run(argv) {
+  const html = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+  if (html.isNil()) return "failed";
+  const W = 540, app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  // Titled, with the page drawn under a clear title bar. No close or minimise button: Deny and Esc close it.
+  const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, W, 600), 1 | 32768, 2, false);
+  win.title = "Mac Link"; win.titleVisibility = 1; win.titlebarAppearsTransparent = true; win.releasedWhenClosed = false;
+  win.level = 3; // floating, so a request can't hide behind other windows
+  win.collectionBehavior = 1 | 256; // follow the person to the Space or full-screen app they are in
+  const conf = $.WKWebViewConfiguration.alloc.init;
+  conf.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore;
+  const web = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, W, 600), conf);
+  web.autoresizingMask = 2 | 16;
+  win.contentView = web;
+  web.loadHTMLStringBaseURL(html, $());
+  app.finishLaunching;
+  const started = Date.now(); let shown = false;
+  for (;;) {
+    const ev = app.nextEventMatchingMaskUntilDateInModeDequeue(0x7fffffffffff, $.NSDate.dateWithTimeIntervalSinceNow(0.05), $.NSDefaultRunLoopMode, true);
+    if (!ev.isNil()) app.sendEvent(ev);
+    // The page reports through its title: "h=<height>" once laid out, then the answer.
+    const t = web.title.isNil() ? "" : web.title.js;
+    if (/^(deny|allow|remember|expired)$/.test(t)) { win.orderOut(null); return shown ? t : "failed"; }
+    const h = /^h=(\d+)$/.exec(t);
+    if (h && String(h[1]) !== win.identifier.js) {
+      const s = (win.screen.isNil() ? $.NSScreen.mainScreen : win.screen).visibleFrame;
+      const height = Math.min(Number(h[1]), Math.floor(s.size.height * 0.92)), f = win.frame;
+      const top = shown ? f.origin.y + f.size.height : s.origin.y + s.size.height - Math.max(0, (s.size.height - height) / 3);
+      const x = shown ? f.origin.x : s.origin.x + (s.size.width - W) / 2;
+      win.setFrameDisplay($.NSMakeRect(x, Math.max(s.origin.y, top - height), W, height), true);
+      win.identifier = String(h[1]);
+      if (!shown) { shown = true; win.makeKeyAndOrderFront(null); app.activateIgnoringOtherApps(true); win.makeFirstResponder(web); }
+    }
+    if (!shown && Date.now() - started > 10000) return "failed";
+    if (Date.now() - started > 1860000) return "expired";
+  }
+}
