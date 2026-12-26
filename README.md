@@ -1,3 +1,5 @@
+![Code Link: run Claude Code on your Mac from Claude chat. New Mac tools stay off until you say yes. Beside it, the approval window asking whether to run “blender_render”, with what it reads, changes and runs, and Deny and Allow buttons](docs/header.png)
+
 # Code Link
 
 **Drive Claude Code on your Mac from Claude chat, and let Claude grow its own Mac toolbox, one approved action at a time.**
