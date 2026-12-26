@@ -54,8 +54,8 @@ try {
   await D.call("mac_ask_again", { key: "restart_app:Claude" });
   assert.equal((await D.call("mac_do", { action: "restart_app", args: { app: "Claude" } })).status, "denied");
   // a connector or its file that changes while the window is open is refused
-  const run = (req) => { const d = path.join(data, "mac/requests", "r" + Math.random().toString(36).slice(2, 10)); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "req.json"), JSON.stringify(req));
-    spawnSync("node", [path.join(here, "../src/approve.js"), d], { env: { ...process.env, CODE_LINK_ROOT: root, CODE_LINK_HOME: data, CODE_LINK_TEST_CONFIG: config, MAC_LINK_TEST_APPROVE: "allow" } });
+  const run = (req, answer = "allow") => { const d = path.join(data, "mac/requests", "r" + Math.random().toString(36).slice(2, 10)); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "req.json"), JSON.stringify(req));
+    spawnSync("node", [path.join(here, "../src/approve.js"), d], { env: { ...process.env, CODE_LINK_ROOT: root, CODE_LINK_HOME: data, CODE_LINK_TEST_CONFIG: config, MAC_LINK_TEST_APPROVE: answer } });
     return JSON.parse(fs.readFileSync(path.join(d, "result.json"))); };
   assert.match(run({ kind: "run", action: "mcp_unregister", args: { name: "old", was: "stale" }, key: null, needsApproval: true }).error, /changed after approval/);
   assert.match(run({ kind: "run", action: "mcp_register", args: { name: "new-one", script: fs.realpathSync(script), replace: false, fileSha: "stale", was: null }, key: null, needsApproval: true }).error, /changed after approval/);
@@ -74,7 +74,7 @@ try {
   { const c0 = JSON.parse(fs.readFileSync(config, "utf8")); c0.mcpServers.oldsrv = { command: "node", args: [path.join(root, "oldsrv/x.js")] }; fs.writeFileSync(config, JSON.stringify(c0)); }
   assert.match((await D.call("mac_propose", { name: "srv_writer", description: "Wants to write into an MCP server folder.", risk: "change", write: [path.join(root, "oldsrv")], code })).error, /registered MCP server/);
   assert.ok((await D.call("mac_propose", { name: "secret_it", description: "Wants a blocked folder to read.", risk: "read", read: [path.join(root, ".ssh")], code })).error);
-  for (const c of ["/usr/bin/osascript", "/usr/bin/open", "/tmp/evil", "/usr/bin/../bin/sh"]) assert.ok((await D.call("mac_propose", { name: "cmd_it", description: "Wants a program it may not run.", risk: "read", commands: [c], code })).error, c);
+  for (const c of ["/usr/bin/osascript", "/usr/bin/open", "/bin/SH", "/usr/bin/OsaScript", "/tmp/evil", "/usr/bin/../bin/sh"]) assert.ok((await D.call("mac_propose", { name: "cmd_it", description: "Wants a program it may not run.", risk: "read", commands: [c], code })).error, c);
   assert.equal((await D.call("mac_propose", { name: "double_it", description: "Doubles a number (test action).", risk: "change", code, reason: "test" })).proposed, "double_it");
   assert.match((await D.call("mac_do", { action: "double_it", args: { n: 2 } })).error, /no such action/); // proposed is not active
   assert.equal((await D.call("mac_activate", { name: "double_it" })).status, "denied");
@@ -95,8 +95,17 @@ try {
   assert.deepEqual((await A.call("mac_do", { action: "double_it", args: { n: 21 } })).output, { doubled: 42, hasFs: "function" });
   assert.match((await A.call("mac_do", { action: "double_it", args: { n: "x".repeat(21000) } })).error, /too long to show/);
   { // six waiting approvals is one too many
-    const ds = [...Array(5)].map((_, i) => path.join(data, "mac/requests", `rwait${i}abc`)); for (const d of ds) { fs.mkdirSync(d); fs.writeFileSync(path.join(d, "req.json"), JSON.stringify({ needsApproval: true })); }
-    assert.match((await A.call("mac_do", { action: "double_it", args: { n: 1 } })).error, /already waiting/); for (const d of ds) fs.rmSync(d, { recursive: true }); }
+    const ds = [...Array(5)].map((_, i) => path.join(data, "mac/requests", `rwait${i}abc`)); for (const d of ds) { fs.mkdirSync(d); fs.writeFileSync(path.join(d, "helper.json"), JSON.stringify({ pid: process.pid })); fs.writeFileSync(path.join(d, "req.json"), JSON.stringify({ needsApproval: true })); }
+    assert.match((await A.call("mac_do", { action: "double_it", args: { n: 1 } })).error, /already waiting/); 
+    for (const d of ds) fs.writeFileSync(path.join(d, "helper.json"), JSON.stringify({ pid: 99999999 })); // helpers that died don't count
+    assert.equal((await D.call("mac_do", { action: "double_it", args: { n: 1 } })).status, "denied"); for (const d of ds) fs.rmSync(d, { recursive: true }); }
+  // a request written for one version, or before "ask again", is decided when it runs, not when it was written
+  const act = JSON.parse(fs.readFileSync(regFile)).actions.double_it;
+  assert.match(run({ kind: "run", action: "double_it", args: { n: 1 }, key: "evolved:double_it", specHash: "older", needsApproval: false }).error, /different version/);
+  assert.equal(run({ kind: "run", action: "double_it", args: { n: 1 }, key: "evolved:double_it", specHash: act.specHash, needsApproval: false }, "deny").status, "denied");
+  assert.equal(run({ kind: "run", action: "restart_app", args: { app: "Claude" }, key: "restart_app:Claude", needsApproval: false }, "deny").status, "denied");
+  // an unreadable approvals file is an error, never "no approvals yet"
+  { const keep = fs.readFileSync(regFile); fs.writeFileSync(regFile, "{"); assert.match((await A.call("mac_retire", { name: "double_it" })).error, /can't be read/); assert.equal(fs.readFileSync(regFile, "utf8"), "{"); fs.writeFileSync(regFile, keep); }
   fs.mkdirSync(path.join(root, "Pictures"), { recursive: true });
   assert.match((await D.call("mac_propose", { name: "pics_it", description: "Wants to read the Pictures folder.", risk: "read", read: [path.join(root, "Pictures")], code })).error, /blocked location/);
   const listed = await D.call("mac_actions"); assert.equal(listed.evolved[0].name, "double_it"); assert.equal(listed.builtin.length, 6); assert.equal(listed.proposals.length, 0);

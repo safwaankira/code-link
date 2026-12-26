@@ -4,26 +4,19 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { IS_MAC, INSTALL, MAC, DIR, BUILTINS, registry, saveRegistry, readJson, writeJson, runEvolved, evolvedActions, sha, specHashOf, log } from "./mac-core.js";
+import { IS_MAC, INSTALL, DIR, BUILTINS, registry, updateRegistry, lockFile, unlockFile, connectorNow, readJson, writeJson, runEvolved, evolvedActions, sha, specHashOf, log } from "./mac-core.js";
 import { describe, page, plain } from "./window.js";
 
 const dir = process.argv[2];
 const req = readJson(path.join(dir, "req.json"));
 const finish = (result) => { writeJson(path.join(dir, "result.json"), { ...result, finishedAt: new Date().toISOString() });
   log({ action: req.action, kind: req.kind, status: result.status, error: result.error }); process.exit(0); };
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-// One window at a time. On macOS the lock belongs to the open file, so it goes away with this process however it ends.
+// One window at a time.
 function takeTurn() {
-  if (!IS_MAC) return;
-  const O_EXLOCK = 0x20, O_NONBLOCK = 0x4;
-  for (let i = 0; i < 7200; i++) {
-    try { fs.openSync(path.join(MAC, "window.lock"), fs.constants.O_RDWR | fs.constants.O_CREAT | O_EXLOCK | O_NONBLOCK, 0o600); return; }
-    catch (e) { if (e.code !== "EAGAIN" && e.code !== "EWOULDBLOCK") throw e; }
-    if (i === 0) writeJson(path.join(dir, "state.json"), { queued: true });
-    sleep(500);
-  }
-  finish({ status: "expired", note: "other approval windows stayed open for an hour" });
+  const fd = lockFile("window.lock", 7200, 500, () => writeJson(path.join(dir, "state.json"), { queued: true }));
+  if (fd === null) finish({ status: "expired", note: "other approval windows stayed open for an hour" });
+  return fd;
 }
 function ask(view) {
   if (!IS_MAC) return process.env.MAC_LINK_TEST_APPROVE || "deny"; // tests only; unreachable on a Mac
@@ -34,9 +27,11 @@ function ask(view) {
   const answer = (r.stdout || "").trim();
   if (["allow", "remember", "expired", "deny"].includes(answer)) return answer;
   log({ action: req.action, kind: "window", status: "error", error: `the window did not open: ${(r.stderr || answer || "no output").trim().slice(0, 300)}` });
+  // Only a window that never appeared may fall back. One that was up and then died, hung or was killed got no answer, so that is a no.
+  if (answer !== "failed") return "deny";
   // Fall back to the system dialog, which offers no "don't ask again".
   const text = plain(view);
-  if (!text) finish({ status: "error", error: "the approval window could not open, and this request is too long for the plain dialog; nothing was done" });
+  if (!text) finish({ status: "error", error: "the approval window could not open, and the plain system dialog can't show all of this request; nothing was done" });
   const script = ["on run argv", "try", "activate", "end try",
     'set r to display dialog (item 1 of argv) with title "Mac Link" buttons {"Deny", item 2 of argv} default button "Deny" with icon caution giving up after 300',
     'if gave up of r then return "expired"', 'if button returned of r is (item 2 of argv) then return "allow"', 'return "deny"', "end run"];
@@ -52,31 +47,39 @@ function proposal() {
 
 try {
   const changed = "the proposal changed after you were asked; nothing was activated";
-  if (req.needsApproval) {
-    takeTurn();
-    // Another request may have been answered with "don't ask again" while this one waited its turn.
-    if (!(req.key && registry().allow[req.key])) {
-      const meta = req.kind === "activate" ? proposal() : BUILTINS[req.action] ? null : evolvedActions().find((x) => x.name === req.action);
-      if (meta === undefined) finish({ status: "error", error: `${req.action} is no longer switched on` });
+  const builtin = Object.hasOwn(BUILTINS, req.action) ? BUILTINS[req.action] : null;
+  const remembered = () => !!(req.key && !String(req.key).startsWith("mcp_") && registry().allow[req.key]);
+  // Decided here and now, not from the request: the action or your choice may have changed since it was written.
+  const action = () => { const a = evolvedActions().find((x) => x.name === req.action);
+    if (!a) throw new Error(`${req.action} is no longer switched on`);
+    if (a.specHash !== req.specHash) throw new Error("a different version of this action was switched on after the request; nothing ran");
+    return a; };
+  const mustAsk = () => req.kind === "activate" || (builtin ? !remembered() : action().risk !== "read" && !remembered());
+  if (mustAsk()) {
+    const turn = takeTurn();
+    if (mustAsk()) { // another request may have been answered with "don't ask again" while this one waited
+      const meta = req.kind === "activate" ? proposal() : builtin ? connectorNow(req.args.name) : action();
       if (req.kind === "activate" && !meta) finish({ status: "error", error: changed });
+      builtin?.check?.(req.args);
       const view = describe(req, meta), answer = ask(view);
       if (answer === "expired") finish({ status: "expired", note: "nobody answered the window in time" });
       if (!["allow", "remember"].includes(answer)) finish({ status: "denied" });
-      if (req.kind === "run" && meta) { const now = evolvedActions().find((x) => x.name === req.action); // what was shown must be what runs
-        if (!now || now.specHash !== meta.specHash) finish({ status: "error", error: "the action changed while the window was open; nothing ran" }); }
-      if (answer === "remember" && req.key && view.remember) { const r = registry(); r.allow[req.key] = true; saveRegistry(r); }
+      if (answer === "remember" && view.remember && req.key) updateRegistry((r) => { if (!builtin && r.actions[req.action]?.specHash !== req.specHash) throw new Error("the action changed while the window was open; nothing ran"); r.allow[req.key] = true; });
     }
+    unlockFile(turn);
   }
   if (req.kind === "activate") {
     // Everything the window showed (code, risk, network, folders, programs) is pinned by specHash; a proposal changed meanwhile is refused.
     const meta = proposal();
     if (!meta) finish({ status: "error", error: changed });
-    fs.writeFileSync(path.join(DIR.actions, `${req.action}.mjs`), meta.code, { mode: 0o600 });
-    const r = registry(); r.actions[req.action] = { description: meta.description, inputSchema: meta.inputSchema, risk: meta.risk, network: meta.network, read: meta.read, write: meta.write, commands: meta.commands,
-      sha256: meta.sha256, specHash: req.specHash, activatedAt: new Date().toISOString() };
-    delete r.allow[`evolved:${req.action}`]; saveRegistry(r);
+    updateRegistry((r) => {
+      fs.writeFileSync(path.join(DIR.actions, `${req.action}.mjs`), meta.code, { mode: 0o600 });
+      r.actions[req.action] = { description: meta.description, inputSchema: meta.inputSchema, risk: meta.risk, network: meta.network, read: meta.read, write: meta.write, commands: meta.commands,
+        sha256: meta.sha256, specHash: req.specHash, activatedAt: new Date().toISOString() };
+      delete r.allow[`evolved:${req.action}`];
+    });
     finish({ status: "done", output: { activated: req.action, risk: meta.risk } });
   }
-  const output = BUILTINS[req.action] ? BUILTINS[req.action].run(req.args) : runEvolved(req.action, req.args);
+  const output = builtin ? builtin.run(req.args) : runEvolved(req.action, req.args, req.specHash);
   finish({ status: "done", output });
 } catch (e) { finish({ status: "error", error: String(e && e.message || e) }); }

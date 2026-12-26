@@ -8,8 +8,8 @@ const run = (action, args, m) => [{ kind: "run", action, args }, m];
 export const SAMPLES = {
   restart: run("restart_app", { app: "OpenBot" }),
   claude: run("restart_app", { app: "Claude" }),
-  connector: run("mcp_register", { name: "dsh-link", script: `${HOME}/dsh-link-app/dist/index.js` }),
-  remove: run("mcp_unregister", { name: "dsh-link" }),
+  connector: run("mcp_register", { name: "dsh-link", script: `${HOME}/dsh-link-app/dist/index.js` }, { lines: ["node", "~/dsh-link/dist/index.js"], lost: ["DSH_PORT"] }),
+  remove: run("mcp_unregister", { name: "dsh-link" }, { lines: ["node", "~/dsh-link/dist/index.js"], lost: [] }),
   run: run("blender_render", { file: "scenes/village.blend", frame: 1 }, blender),
   empty: run("check_packages", {}, { ...check, risk: "change" }),
   long: run("blender_render", { file: "scenes/village.blend", notes: "word ".repeat(700) }, blender),

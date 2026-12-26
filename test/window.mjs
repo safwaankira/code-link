@@ -20,5 +20,5 @@ const h = page(evil); assert.ok(!h.includes("<img") && !h.includes("<script>1") 
 assert.equal(visible("a\u00a0b\u0007\n"), "a\\u{a0}b\\u{7}\\u{a}"); assert.equal(visible("a\n\tb", true), "a\n\tb");
 const args = describe({ kind: "run", action: "x", args: { '"><b>': "</div>\u2066" } }, SAMPLES.run[1]); assert.ok(!page(args).includes("<b>\"") && !page(args).includes("</div>\u2066"));
 // the plain dialog shows everything or nothing
-assert.ok(plain(view("connector")).includes("(!) Internet")); assert.equal(plain(view("long")), null);
+assert.ok(plain(view("connector")).includes("(!) Internet")); assert.equal(plain(view("long")), null); assert.equal(plain(view("activate")), null);
 console.log("WINDOW ALL PASS");

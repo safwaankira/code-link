@@ -50,8 +50,33 @@ export const writeJson = (f, v) => fs.writeFileSync(f, JSON.stringify(v, null, 2
 export const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 export const clip = (s, n) => (s.length > n ? s.slice(0, n) + `…[${s.length - n} more chars]` : s);
 const REG = path.join(MAC, "registry.json");
-export const registry = () => readJson(REG) || { allow: {}, actions: {} };
-export const saveRegistry = (r) => writeJson(REG, r);
+// A missing registry is empty; one that can't be read is an error, never "empty", so a bad read can't wipe approvals.
+export function registry() {
+  let text; try { text = fs.readFileSync(REG, "utf8"); } catch (e) { if (e.code === "ENOENT") return { allow: {}, actions: {} }; throw e; }
+  let r; try { r = JSON.parse(text); } catch { throw new Error("the approvals file (~/.code-link/mac/registry.json) can't be read; nothing was done"); }
+  return { ...r, allow: r.allow || {}, actions: r.actions || {} };
+}
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// Takes an exclusive lock on a file and returns its handle, or null after giving up. macOS ties the lock to the open file,
+// so it goes away with the process however it ends. Off macOS (tests only) there is no lock.
+export function lockFile(name, tries, waitMs, onWait) {
+  if (!IS_MAC) return -1;
+  const O_EXLOCK = 0x20, O_NONBLOCK = 0x4;
+  for (let i = 0; i < tries; i++) {
+    try { return fs.openSync(path.join(MAC, name), fs.constants.O_RDWR | fs.constants.O_CREAT | O_EXLOCK | O_NONBLOCK, 0o600); }
+    catch (e) { if (e.code !== "EAGAIN" && e.code !== "EWOULDBLOCK") throw e; }
+    if (i === 0 && onWait) onWait();
+    pause(waitMs);
+  }
+  return null;
+}
+export const unlockFile = (fd) => { if (fd > 0) try { fs.closeSync(fd); } catch {} };
+// Every change to the approvals goes through here: one at a time, and swapped in whole.
+export function updateRegistry(change) {
+  const fd = lockFile("registry.lock", 200, 25);
+  if (fd === null) throw new Error("the approvals file is busy; nothing was changed");
+  try { const r = registry(), out = change(r); const tmp = `${REG}.${process.pid}.tmp`; writeJson(tmp, r); fs.renameSync(tmp, REG); return out; } finally { unlockFile(fd); }
+}
 export const log = (e) => { try { fs.appendFileSync(path.join(MAC, "log.jsonl"), JSON.stringify({ ts: new Date().toISOString(), ...e }) + "\n", { mode: 0o600 }); } catch {} };
 export const NAME_RE = /^[a-z][a-z0-9_]{2,40}$/;
 
@@ -96,14 +121,15 @@ export function mcpServerRoots() {
   }
   return [...roots];
 }
-// A registered connector as the approval window shows it: its command, and the names (never values) of settings that would be lost.
+// A registered connector as the approval window shows it: its command, with anything that may be a secret hidden, and the names of settings that would be lost.
 export function connectorNow(name) {
   const s = (readJson(CONFIG)?.mcpServers || {})[name];
   if (!s || typeof s !== "object") return null;
-  const args = Array.isArray(s.args) ? s.args : [], rest = args.filter((x) => !(typeof x === "string" && x.startsWith("/") && !x.includes("="))).length;
-  const command = String(s.command || "").startsWith("/") ? [s.command] : [];
-  const lines = [...command, ...args.filter((x) => typeof x === "string" && x.startsWith("/") && !x.includes("="))].map((x) => (x.startsWith(HOME + "/") ? "~" + x.slice(HOME.length) : x));
-  return { lines: lines.length ? lines : [String(s.command || "unknown")], lost: [...Object.keys(s.env || {}), ...(rest ? [`${rest} start-up option${rest > 1 ? "s" : ""}`] : [])], hash: sha(JSON.stringify(s)) };
+  const args = Array.isArray(s.args) ? s.args.map(String) : [], short = (x) => (x.startsWith(HOME + "/") ? "~" + x.slice(HOME.length) : x);
+  const safe = (x, i) => !(i > 0 && /^-.*(key|token|secret|pass|auth)/i.test(args[i - 1])) && !x.includes("=") && !x.includes("://") && (x.startsWith("/") || /^[@\w./:-]{1,80}$/.test(x) && !/[A-Za-z0-9_-]{24,}/.test(x));
+  const lines = [s.command ? short(String(s.command)) : null, ...args.map((x, i) => (safe(x, i) ? short(x) : "(hidden, may be private)"))].filter(Boolean);
+  if (s.url) { try { lines.push(new URL(s.url).origin); } catch { lines.push("(an address)"); } }
+  return { lines: lines.length ? lines : ["(no command)"], lost: [...Object.keys(s.env || {}), ...Object.keys(s).filter((k) => !["command", "args", "env", "url", "type"].includes(k))], hash: sha(JSON.stringify(s)) };
 }
 // The folder that holds each registered server's code: its project folder, or for servers installed under a dot-folder the nearest package folder.
 export function mcpServerCodeDirs() {
@@ -162,13 +188,16 @@ export const BUILTINS = {
       if (now && !a.replace) throw new Error(`"${a.name}" is already registered; pass replace: true to change it`);
       return { name: a.name, script, replace: !!a.replace, fileSha: sha(fs.readFileSync(script)), was: now && now.hash }; },
     key: () => null,
-    run: (a) => { if (sha(fs.readFileSync(a.script)) !== a.fileSha) throw new Error("the script changed after approval was requested; nothing was registered");
-      if ((connectorNow(a.name)?.hash || null) !== a.was) throw new Error("this connector changed after approval was requested; nothing was registered");
+    // Run before the window opens and again after the click, so what was shown is what happens.
+    check: (a) => { if (sha(fs.readFileSync(a.script)) !== a.fileSha) throw new Error("the script changed after approval was requested; nothing was registered");
+      if ((connectorNow(a.name)?.hash || null) !== a.was) throw new Error("this connector changed after approval was requested; nothing was registered"); },
+    run: (a) => { BUILTINS.mcp_register.check(a);
       const c = loadConfig(); c.mcpServers[a.name] = { command: "node", args: [a.script] }; return { registered: a.name, backup: saveConfig(c), note: "restart the Claude app to load it" }; } },
   mcp_unregister: { risk: "change", description: "Remove a local MCP server from the Claude desktop app (config is backed up first).",
     inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
     prepare: (a) => { const now = connectorNow(mcpName(a.name)); if (!now) throw new Error(`"${a.name}" is not registered`); return { name: a.name, was: now.hash }; }, key: () => null,
-    run: (a) => { if (connectorNow(a.name)?.hash !== a.was) throw new Error("this connector changed after approval was requested; nothing was removed"); const c = loadConfig(); delete c.mcpServers[a.name]; return { removed: a.name, backup: saveConfig(c) }; } },
+    check: (a) => { if (connectorNow(a.name)?.hash !== a.was) throw new Error("this connector changed after approval was requested; nothing was removed"); },
+    run: (a) => { BUILTINS.mcp_unregister.check(a); const c = loadConfig(); delete c.mcpServers[a.name]; return { removed: a.name, backup: saveConfig(c) }; } },
   restart_app: { risk: "change", description: `Quit and reopen one of: ${APPS.join(", ")}.`,
     inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string", enum: APPS } } },
     prepare: (a) => { if (!APPS.includes(a.app)) throw new Error(`app must be one of: ${APPS.join(", ")}`); return { app: a.app }; },
@@ -185,7 +214,17 @@ export function evolvedActions() {
 
 // What a proposed action asks for. Everything here is shown in the approval window and pinned by specHash.
 const CMD_ROOTS = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/opt/homebrew/bin/", "/Applications/"];
-const CMD_NEVER = new Set(["osascript", "osacompile", "open", "launchctl", "security", "sudo", "ssh", "scp", "sftp", "su", "login", "shortcuts", "automator", "crontab", "at", "defaults", "tccutil", "kill", "killall", "pkill", "diskutil", "sh", "bash", "zsh"]);
+const CMD_NEVER = new Set(["osascript", "osacompile", "open", "launchctl", "security", "sudo", "ssh", "scp", "sftp", "su", "login", "shortcuts", "automator", "crontab", "at", "defaults", "tccutil", "kill", "killall", "pkill", "diskutil", "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);
+const REAL_ROOTS = [...CMD_ROOTS, "/opt/homebrew/", "/System/"]; // Homebrew programs are links into its own folder
+// The real file behind a program path. macOS paths ignore case and links can point anywhere, so both names are checked, when proposed and on every run.
+export function commandFile(c) {
+  if (typeof c !== "string" || !CMD_ROOTS.some((r) => c.startsWith(r)) || c.includes("..") || /[\x00-\x1f"\\]/.test(c)) throw new Error(`command must be an absolute path under ${CMD_ROOTS.join(", ")}: ${c}`);
+  let real = c;
+  if (IS_MAC || fs.existsSync(c)) { try { real = fs.realpathSync.native(c); if (!fs.statSync(real).isFile()) throw 0; } catch { throw new Error(`command not found: ${c}`); } }
+  if (!REAL_ROOTS.some((r) => real.startsWith(r)) || /["\\]/.test(real)) throw new Error(`command leads outside the allowed folders: ${c}`);
+  for (const p of [c, real]) if (CMD_NEVER.has(path.basename(p).toLowerCase())) throw new Error(`command is never allowed: ${path.basename(p)}`);
+  return real;
+}
 export function buildSpec(a) {
   if (typeof a.description !== "string" || a.description.trim().length < 10 || a.description.length > 300 || !/^[\x20-\x7e]+$/.test(a.description)) throw new Error("description must be one line of 10-300 plain ASCII characters saying plainly what the action does");
   if (!["read", "change"].includes(a.risk)) throw new Error('risk must be "read" (only looks) or "change" (alters something)');
@@ -195,9 +234,7 @@ export function buildSpec(a) {
     if (inMcpServerRoot(d)) throw new Error("an action may not write to a folder that holds a registered MCP server"); return d; });
   if (a.risk === "read" && write.length) throw new Error('a "read" action cannot ask for write folders; use risk "change"');
   const commands = list(a.commands, 8, "commands").map((c) => {
-    if (typeof c !== "string" || !CMD_ROOTS.some((r) => c.startsWith(r)) || c.includes("..") || /[\x00-\x1f"\\]/.test(c)) throw new Error(`command must be an absolute path under ${CMD_ROOTS.join(", ")}: ${c}`);
-    if (CMD_NEVER.has(path.basename(c))) throw new Error(`command is never allowed: ${path.basename(c)}`);
-    if (IS_MAC && !fs.existsSync(c)) throw new Error(`command not found: ${c}`);
+    commandFile(c);
     return c; });
   for (const p of [...(read === "projects" ? [] : read), ...write]) if (!/^[\x20-\x7e]+$/.test(p) || p.includes('"') || p.length > 100) throw new Error(`folder path must be plain ASCII, at most 100 characters: ${clip(p, 60)}`);
   const spec = { description: a.description.trim(), inputSchema: a.input_schema && typeof a.input_schema === "object" ? a.input_schema : { type: "object", properties: {} },
@@ -208,7 +245,7 @@ export function buildSpec(a) {
 export const specHashOf = (m) => sha(JSON.stringify({ description: m.description, inputSchema: m.inputSchema, risk: m.risk, network: m.network, read: m.read, write: m.write, commands: m.commands, sha256: m.sha256 }));
 export const accessLines = (m) => [
   `Risk: ${m.risk === "read" ? "read only. Runs without asking." : "makes changes. Asks before each run unless you tick Don't ask again."}`,
-  `Can read: ${m.read === "projects" ? "most of the home folder (not Library, Desktop, Documents, Downloads, Pictures, Movies, Music, Public, Private, hidden folders, keys or secret-named files)" : m.read.length || m.write.length ? [...new Set([...m.read, ...m.write])].join(", ") : "nothing in your home folder"}`,
+  `Can read: ${m.read === "projects" ? "most of the home folder (not Library, Desktop, Documents, Downloads, Pictures, Movies, Music, Public, Private, top-level hidden folders, keys or secret-named files)" : m.read.length || m.write.length ? [...new Set([...m.read, ...m.write])].join(", ") : "nothing in your home folder"}`,
   `Can write: ${m.write.length ? m.write.join(", ") : "nothing (only its own temp folder)"}`,
   `Can run: ${m.commands.length ? m.commands.join(", ") : "no other programs"}`,
   `Network: ${m.network ? "yes" : "no"}`];
@@ -225,7 +262,7 @@ export function sandboxProfile(m, scratch, node) {
   L.push("(deny file-map-executable)", `(allow file-map-executable (subpath "/usr/lib") (subpath "/System") (subpath "/Library/Apple") (subpath "/opt/homebrew") (subpath "/usr/local") (literal ${q(node)}))`,
     '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.pasteboard.1") (global-name "com.apple.lsd.open") (global-name "com.apple.lsd.mapdb"))');
   L.push("(deny process-exec*)", `(allow process-exec (literal ${q(node)}))`);
-  for (const c of m.commands) { L.push(`(allow process-exec (literal ${q(c)}))`); try { const r = fs.realpathSync(c); if (r !== c) L.push(`(allow process-exec (literal ${q(r)}) )`, `(allow file-map-executable (literal ${q(r)}))`); } catch {} L.push(`(allow file-map-executable (literal ${q(c)}))`); }
+  for (const c of m.commands) { L.push(`(allow process-exec (literal ${q(c)}))`); const r = commandFile(c); if (r !== c) L.push(`(allow process-exec (literal ${q(r)}) )`, `(allow file-map-executable (literal ${q(r)}))`); L.push(`(allow file-map-executable (literal ${q(c)}))`); }
   L.push("(deny file-write*)", `(allow file-write* (subpath ${q(scratch)}) (literal "/dev/null") (regex #"^/dev/fd/"))`);
   for (const w of m.write) L.push(`(allow file-write* (subpath ${q(w)}))`);
   L.push(`(deny file-write* (regex #"/${ci(".git")}(/|$)"))`); // macOS folders are case-insensitive, so every name rule spells out both cases
@@ -244,12 +281,14 @@ export function sandboxProfile(m, scratch, node) {
 }
 
 // Runs one approved evolved action in its own process, sandboxed on macOS. Refuses if the file no longer matches what the user approved.
-export function runEvolved(name, args) {
+// specHash, when given, is the version the request was made for: a newer version switched on meanwhile must not run in its place.
+export function runEvolved(name, args, specHash) {
   if (CONFIG_ERROR) throw new Error(`fix ~/.code-link/config.json, then restart the app: ${CONFIG_ERROR}`);
   const a = evolvedActions().find((x) => x.name === name);
   if (!a) throw new Error(`no such action: ${name}`);
   let code; try { code = fs.readFileSync(a.file, "utf8"); } catch { throw new Error("action file is missing"); }
   if (sha(code) !== a.sha256 || specHashOf(a) !== a.specHash) throw new Error("action changed since it was approved; it must be proposed and activated again");
+  if (specHash !== undefined && a.specHash !== specHash) throw new Error("a different version of this action was switched on after the request; nothing ran");
   if (IS_MAC && !fs.existsSync("/usr/bin/sandbox-exec")) throw new Error("macOS sandbox is unavailable; evolved actions cannot run");
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `maclink-${name}-`)));
   fs.writeFileSync(path.join(scratch, "action.mjs"), code);

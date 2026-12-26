@@ -2,7 +2,7 @@
 // Everything Claude wrote (names, notes, inputs, code) is escaped, and only ever appears where it is labelled as Claude's.
 import path from "node:path";
 import crypto from "node:crypto";
-import { HOME, connectorNow } from "./mac-core.js";
+import { HOME } from "./mac-core.js";
 
 // Invisible and direction-changing characters are spelled out, so text can't look like something it isn't.
 export const visible = (s, keepLines = false) => String(s).replace(/[\p{C}\p{Zl}\p{Zp}]|[^\S \n\t]/gu, (c) => (keepLines && (c === "\n" || c === "\t") ? c : `\\u{${c.codePointAt(0).toString(16)}}`));
@@ -15,7 +15,7 @@ function accessRows(m) {
   const folders = projects ? [] : [...new Set([...m.read, ...m.write])].map(tilde); // a folder it may change is one it may read
   const reads = projects || folders.length > 0;
   return [
-    projects ? row("Reads", WARN, "Most of your home folder. Not Library, Desktop, Documents, Downloads, Private, photos and media, hidden folders or files with secret-looking names." + (m.write.length ? ` Also ${m.write.map(tilde).join(", ")}` : ""))
+    projects ? row("Reads", WARN, "Most of your home folder. Not Library, Applications, Desktop, Documents, Downloads, Pictures, Movies, Music, Public, Private, hidden folders at the top level, or files with secret-looking names.")
       : folders.length ? row("Reads", ON, folders.length > 1 ? `${folders.length} folders` : null, folders) : row("Reads", NONE, "Nothing in your home folder"),
     m.write.length ? row("Changes", ON, "Can change or delete anything in", m.write.map(tilde)) : row("Changes", NONE, m.network ? "No files on this Mac" : "Nothing"),
     m.commands.length ? row("Runs", ON, m.commands.map((c) => path.basename(c)).join(", "), m.commands) : row("Runs", NONE, "No other programs"),
@@ -23,9 +23,10 @@ function accessRows(m) {
   ];
 }
 const inputs = (args) => { const e = Object.entries(args || {}); return e.length ? e.map(([k, v]) => `${k}: ${JSON.stringify(v)}`) : ["Nothing"]; };
-const oneApp = (what) => [row("Reads", NONE, "Nothing"), what, row("Runs", NONE, "No other programs"), row("Internet", NONE, "Not used")];
+
 const size = (code) => { const b = Buffer.byteLength(code); return b < 1000 ? `${b} bytes` : `${(b / 1000).toFixed(1)} KB`; };
 
+// m: the action (its declared access) for "run" and "activate", or the connector as it is now for connector changes.
 export function describe(req, m) {
   const a = req.args || {};
   if (req.kind === "activate") {
@@ -40,23 +41,24 @@ export function describe(req, m) {
   if (req.action === "restart_app") {
     const self = a.app === "Claude";
     return { title: `Restart ${a.app}?`, sub: "Nothing happens unless you allow it.", allow: "Allow", blocks: [],
-      rows: oneApp(self ? row("Changes", WARN, "Closes the Claude app and opens it again after about 15 seconds. Running chats and connectors are cut off.")
-        : row("Changes", ON, `Closes ${a.app}, then opens it again. Unsaved work could be lost.`)),
+      rows: [row("Reads", NONE, "Nothing"), self ? row("Changes", WARN, "Closes the Claude app and opens it again after about 15 seconds. Running chats and connectors are cut off.")
+        : row("Changes", ON, `Closes ${a.app}, then opens it again. Unsaved work could be lost.`),
+        row("Runs", ON, `Only ${a.app}, when it reopens`), row("Internet", NONE, "Not used")],
       remember: `Don’t ask again. Claude can restart ${self ? "itself" : a.app} any time, until you tell it to ask again.` };
   }
   if (req.action === "mcp_register") {
-    const old = connectorNow(a.name);
+    const old = m;
     return { title: old ? `Point “${a.name}” at this program?` : `Add the connector “${a.name}”?`, sub: "Only allow this if you trust the program.", allow: old ? "Use this program" : "Add connector",
       rows: [row("Reads", WARN, "Anything you can. Connectors have no sandbox."), row("Changes", WARN, "Claude’s connector list now (backed up first). Once it runs, anything you can."),
         row("Runs", ON, "This file, every time Claude opens. Starts after you restart Claude."), row("Internet", WARN, "Yes, if the program wants to")],
       blocks: [{ box: old ? "New program" : "Program", lines: [tilde(a.script)] }, old && { box: "Replaces", lines: old.lines },
         old && old.lost.length > 0 && { warn: `This also removes its saved settings: ${old.lost.join(", ")}. You may need to set them up again.` },
-        { note: "Stays in place until you change it. Mac Link checks this one file, not other code it loads." }].filter(Boolean) };
+        { note: "Stays in place until you change it. Mac Link checks this file once, now. It can’t check later changes or other code it loads." }].filter(Boolean) };
   }
   if (req.action === "mcp_unregister") {
-    const old = connectorNow(a.name);
+    const old = m;
     return { title: `Remove the connector “${a.name}”?`, sub: "Nothing happens unless you allow it.", allow: "Remove connector",
-      rows: oneApp(row("Changes", WARN, "Claude’s connector list (backed up first). Claude loses this connector the next time it opens.")),
+      rows: [row("Reads", ON, "Claude’s connector list"), row("Changes", WARN, "Claude’s connector list (backed up first). Claude loses this connector the next time it opens."), row("Runs", NONE, "No other programs"), row("Internet", NONE, "Not used")],
       blocks: [old && { box: "Removes", lines: old.lines }, old && old.lost.length > 0 && { warn: `This also removes its saved settings: ${old.lost.join(", ")}. You may need to set them up again.` },
         { note: "The program’s own files stay on this Mac." }].filter(Boolean) };
   }
@@ -64,10 +66,11 @@ export function describe(req, m) {
     blocks: [{ box: "What Claude sent this time", lines: inputs(a) }], remember: "Don’t ask again. Claude can run this action any time, with any inputs, until you tell it to ask again." };
 }
 
-// For the plain system dialog, used only if the window can't open. null when it wouldn't all fit: then the answer is no.
+// For the plain system dialog, used only if the window can't open. null when it can't show everything: then the answer is no.
 export function plain(v) {
+  if (v.blocks.some((b) => b.code !== undefined)) return null; // new code is never switched on without a way to read it
   const out = [v.title, "", ...v.rows.map((r) => `${r.mark === WARN ? "(!) " : ""}${r.label}: ${[r.text, ...(r.paths || [])].filter(Boolean).join(" ")}`), ""];
-  for (const b of v.blocks) out.push(b.warn ? `(!) ${b.warn}` : b.note ? b.note : b.box ? `${b.box}: ${b.lines.join("; ")}` : `Code: ${b.info}`);
+  for (const b of v.blocks) out.push(b.warn ? `(!) ${b.warn}` : b.note ? b.note : `${b.box}: ${b.lines.join("; ")}`);
   if (v.foot) out.push(v.foot);
   const s = out.map((l) => visible(l)).join("\n");
   return s.length > 1600 ? null : s;
@@ -94,7 +97,7 @@ h1{margin:0 0 12px;font-size:32px;line-height:1.12;font-weight:800;letter-spacin
 main{flex:1 1 auto;min-height:0;overflow-y:auto;padding:20px 32px 0}main>*{margin:0 0 18px}
 dl{border-bottom:1px solid var(--line)}dl>div{display:grid;grid-template-columns:26px 88px minmax(0,1fr);gap:12px;padding:11px 0;border-top:1px solid var(--line)}dl svg{width:24px;height:24px}
 dt{font-weight:700}dd{margin:0;overflow-wrap:anywhere}.none{color:var(--mut)}.warn{color:var(--red)}dd code{display:block;font:13px/1.5 var(--mono);color:var(--mut)}dd code.big{font:inherit;color:inherit}
-h2{margin:0 0 6px;font-size:14px;line-height:1.4;font-weight:700}.box{background:var(--box);border-radius:8px;padding:11px 14px;font:13.5px/1.6 var(--mono);overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}.prose{font:15px/1.5 -apple-system,sans-serif}
+h2{margin:0 0 6px;font-size:14px;line-height:1.4;font-weight:700}.box{background:var(--box);border-radius:8px;padding:11px 14px;font:13.5px/1.6 var(--mono);overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}.box:not(.prose),dd code,pre{direction:ltr;unicode-bidi:bidi-override}.prose{font:15px/1.5 -apple-system,sans-serif}
 .alert{padding:12px 14px;border-radius:8px;background:var(--redbg);color:var(--red);font-size:15px;line-height:1.45;font-weight:600}.note{font-size:14.5px;line-height:1.45;color:var(--sub)}
 .bar{display:flex;justify-content:space-between;align-items:center;gap:16px}.bar span{font-size:13px;line-height:1.4;text-align:right;color:var(--mut)}
 pre{margin:12px 0 0;height:236px;overflow:auto;background:var(--box);border-radius:8px;padding:12px 14px;font:12.5px/1.55 var(--mono);-webkit-user-select:text;user-select:text}
@@ -106,14 +109,14 @@ button[aria-disabled=true]{color:var(--mut);border-color:var(--line)}button:acti
 :focus-visible{outline:3px solid #2f80ff;outline-offset:2px}
 #time{margin:14px 0 0;font-size:13px;line-height:1.5;color:var(--mut);font-variant-numeric:tabular-nums}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}`;
 
-// Runs inside the window. Allow stays locked until the window has been in front for a second and everything has been scrolled into view.
+// Runs inside the window. Allow stays locked until the window has been in front for two seconds and everything has been scrolled into view.
 const SCRIPT = `
 const $=(i)=>document.getElementById(i),main=document.querySelector("main"),pre=$("code");
 let answered=false,front=0,seen=false,left=LIMIT,last=Date.now(),said=0,height=0;
-const ready=()=>front&&Date.now()-front>=1000&&seen;
+const ready=()=>front&&Date.now()-front>=2000&&seen;let early=false;
 const say=(a)=>{if(!answered){answered=true;document.title=a}};
 const look=()=>{const more=main.scrollHeight-main.clientHeight-main.scrollTop>4;document.querySelector("footer").classList.toggle("more",main.scrollHeight-main.clientHeight>4);if(!more&&front)seen=true};
-const measure=()=>{main.style.flex="none";main.style.height="0";const s=main.scrollHeight;main.style.flex="";main.style.height="";return s};
+const measure=()=>{const at=main.scrollTop;main.style.flex="none";main.style.height="0";const s=main.scrollHeight;main.style.flex="";main.style.height="";main.scrollTop=at;return s};
 const size=()=>{document.querySelector("footer").classList.remove("more");const h=Math.ceil(document.querySelector("header").offsetHeight+measure()+document.querySelector("footer").offsetHeight);if(h!==height&&!answered){height=h;document.title="h="+h}};
 const tick=()=>{if(answered)return;const now=Date.now(),reading=pre&&!pre.hidden&&now-start<CAP;if(!reading)left-=now-last;last=now;
  if(left<=0||now-start>=CAP)return say("expired");
@@ -125,9 +128,11 @@ const start=Date.now();
 const focus=()=>{if(!front)front=Date.now();$("live").textContent=""},blur=()=>{front=0;tick()};
 addEventListener("focus",focus);addEventListener("blur",blur);
 $("deny").onclick=()=>say("deny");
-$("allow").onclick=(e)=>{if(e.isTrusted&&ready())say($("rem")&&$("rem").checked?"remember":"allow")};
+// A press that began before Allow unlocked, or a held key, never counts.
+addEventListener("pointerdown",()=>{early=!ready()},true);addEventListener("keydown",(e)=>{early=e.repeat||!ready()},true);
+$("allow").onclick=(e)=>{if(e.isTrusted&&!early&&ready())say($("rem")&&$("rem").checked?"remember":"allow")};
 addEventListener("keydown",(e)=>{const t=document.activeElement;
- if(e.key==="Escape"||(e.key==="Enter"&&(t===document.body||t===$("deny")))){e.preventDefault();if(!e.repeat&&front&&Date.now()-front>=1000)say("deny")}
+ if(e.key==="Escape"||(e.key==="Enter"&&t!==$("allow")&&t!==$("show"))){e.preventDefault();if(!e.repeat&&front&&Date.now()-front>=1000)say("deny")}
  else if(e.key===" "&&t===$("deny")&&(e.repeat||!front||Date.now()-front<1000))e.preventDefault()});
 if(pre)$("show").onclick=()=>{pre.hidden=!pre.hidden;$("show").textContent=pre.hidden?"Show the code":"Hide the code";$("show").setAttribute("aria-expanded",String(!pre.hidden));$("info").textContent=pre.hidden?$("info").dataset.t:"Read only";size();tick()};
 addEventListener("contextmenu",(e)=>e.preventDefault());addEventListener("resize",look);

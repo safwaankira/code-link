@@ -1,7 +1,10 @@
 // Shows one approval page in a native window and prints the answer: deny, allow, remember, expired.
 // Run by approve.js with /usr/bin/osascript -l JavaScript. Prints "failed" if the page never appears, so approve.js can fall back.
 ObjC.import("Cocoa"); ObjC.import("WebKit");
-function run(argv) {
+let shown = false;
+// An error before the window is up means "failed" (approve.js may fall back); after that it means no answer, which counts as Deny.
+function run(argv) { try { return show(argv); } catch (e) { return shown ? "error" : "failed"; } }
+function show(argv) {
   const html = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
   if (html.isNil()) return "failed";
   const W = 540, app = $.NSApplication.sharedApplication;
@@ -18,7 +21,7 @@ function run(argv) {
   win.contentView = web;
   web.loadHTMLStringBaseURL(html, $());
   app.finishLaunching;
-  const started = Date.now(); let shown = false;
+  const started = Date.now();
   for (;;) {
     const ev = app.nextEventMatchingMaskUntilDateInModeDequeue(0x7fffffffffff, $.NSDate.dateWithTimeIntervalSinceNow(0.05), $.NSDefaultRunLoopMode, true);
     if (!ev.isNil()) app.sendEvent(ev);

@@ -124,10 +124,10 @@ Built-in actions: `info`, `processes`, `mcp_list` (read) and `mcp_register`, `mc
 ### The approval window
 
 - Deny is the default. Return, Esc or no answer for 5 minutes all count as Deny (the timer pauses while you read the code, for at most 30 minutes in all).
-- Allow unlocks only after the window has been in front for one second and you have scrolled through everything it says.
+- Allow unlocks only after the window has been in front for two seconds and you have scrolled through everything it says.
 - One window opens at a time, and at most five requests can wait.
 - Text written by Claude is labelled as Claude's. Hidden and direction-changing characters are spelled out, and inputs are shown in full.
-- The window is a local page with no network access, drawn by macOS (`osascript` and WebKit). If it can't open, a plain system dialog asks instead.
+- The window is a local page with no network access, drawn by macOS (`osascript` and WebKit). If it can't open, a plain system dialog asks instead, except for new actions: those are refused, because the dialog can't show their code.
 
 It guards against Claude acting without your click through these tools. It can't stop other software that already controls your mouse or your user account.
 

@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { INSTALL, MAC, DIR, BUILTINS, NAME_RE, registry, saveRegistry, evolvedActions, readJson, writeJson, sha, log, clip, buildSpec, specHashOf, accessLines } from "./mac-core.js";
+import { INSTALL, MAC, DIR, BUILTINS, NAME_RE, registry, updateRegistry, evolvedActions, readJson, writeJson, sha, log, clip, buildSpec, specHashOf, accessLines } from "./mac-core.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WAIT = { type: "number", minimum: 0, maximum: 50, default: 40, description: "Seconds to wait for the result (the user may need to answer a window on the Mac). Poll with mac_result after that." };
@@ -19,13 +19,15 @@ async function waitResult(id, seconds) {
   }
 }
 const waiting = () => fs.readdirSync(DIR.requests).filter((n) => { const d = path.join(DIR.requests, n);
-  try { return Date.now() - fs.statSync(path.join(d, "req.json")).mtimeMs < 3600000 && !fs.existsSync(path.join(d, "result.json")) && readJson(path.join(d, "req.json"))?.needsApproval; } catch { return false; } }).length;
+  try { process.kill(readJson(path.join(d, "helper.json")).pid, 0); // a helper that is gone isn't waiting
+    return Date.now() - fs.statSync(path.join(d, "req.json")).mtimeMs < 3600000 && !fs.existsSync(path.join(d, "result.json")) && readJson(path.join(d, "req.json"))?.needsApproval; } catch { return false; } }).length;
 function submit(req) {
   if (req.needsApproval && waiting() >= 5) throw new Error("5 approvals are already waiting on the Mac; let the user answer those first");
   const id = "r" + Date.now().toString(36) + crypto.randomBytes(2).toString("hex");
   const d = path.join(DIR.requests, id); fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   writeJson(path.join(d, "req.json"), { id, ...req, createdAt: new Date().toISOString() });
-  spawn(process.execPath, [path.join(INSTALL, "src/approve.js"), d], { detached: true, stdio: "ignore" }).unref();
+  const helper = spawn(process.execPath, [path.join(INSTALL, "src/approve.js"), d], { detached: true, stdio: "ignore" }); helper.unref();
+  if (helper.pid) writeJson(path.join(d, "helper.json"), { pid: helper.pid });
   return id;
 }
 
@@ -42,7 +44,7 @@ async function doAction(name, args, wait) {
   if (!ev) { log({ action: String(name).slice(0, 60), status: "unknown" }); throw new Error(`no such action: ${name}. See mac_actions; if nothing fits, record the need with mac_wish.`); }
   if (JSON.stringify(args).length > 20000) throw new Error("args are too long to show in full in the approval window (limit 20,000 characters); put the data in a file the action may read");
   const key = `evolved:${name}`;
-  return waitResult(submit({ kind: "run", action: name, args, key, needsApproval: ev.risk !== "read" && !registry().allow[key],
+  return waitResult(submit({ kind: "run", action: name, args, key, specHash: ev.specHash, needsApproval: ev.risk !== "read" && !registry().allow[key],
   }), wait);
 }
 
@@ -112,15 +114,15 @@ export const MAC_TOOLS = {
   mac_ask_again: {
     description: 'Undo "Don\'t ask again", so an action opens the approval window each time. Pass a key from mac_actions → dont_ask_again (e.g. "restart_app:OpenBot"), or "all". Taking a permission away needs no approval.',
     inputSchema: { type: "object", required: ["key"], properties: { key: { type: "string" } } },
-    run: async (a) => { const r = registry(); const keys = a.key === "all" ? Object.keys(r.allow) : [a.key];
-      if (a.key !== "all" && !Object.hasOwn(r.allow, a.key)) throw new Error("nothing remembered under that key; see mac_actions → dont_ask_again");
-      for (const k of keys) delete r.allow[k]; saveRegistry(r); log({ action: String(a.key).slice(0, 80), kind: "ask_again", status: "done" }); return { asks_again: keys }; },
+    run: async (a) => { const keys = updateRegistry((r) => { const ks = a.key === "all" ? Object.keys(r.allow) : [a.key];
+        if (a.key !== "all" && !Object.hasOwn(r.allow, a.key)) throw new Error("nothing remembered under that key; see mac_actions → dont_ask_again");
+        for (const k of ks) delete r.allow[k]; return ks; }); log({ action: String(a.key).slice(0, 80), kind: "ask_again", status: "done" }); return { asks_again: keys }; },
   },
   mac_retire: {
     description: "Switch off an evolved action (it stays on disk as a proposal and can be activated again). Removing a capability needs no approval.",
     inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
-    run: async (a) => { const r = registry(); if (!r.actions[a.name]) throw new Error(`no active evolved action named ${a.name}`);
-      delete r.actions[a.name]; delete r.allow[`evolved:${a.name}`]; saveRegistry(r); log({ action: a.name, kind: "retire", status: "done" }); return { retired: a.name }; },
+    run: async (a) => { updateRegistry((r) => { if (!Object.hasOwn(r.actions, a.name)) throw new Error(`no active evolved action named ${a.name}`);
+        delete r.actions[a.name]; delete r.allow[`evolved:${a.name}`]; }); log({ action: a.name, kind: "retire", status: "done" }); return { retired: a.name }; },
   },
   mac_evolve: {
     description: "Evolution report: recorded wishes, recent failures and unknown-action attempts, how often each action is used, and proposals waiting. Use it to decide what to propose next or what to retire.",
