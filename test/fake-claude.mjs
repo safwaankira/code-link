@@ -9,6 +9,6 @@ let p = ""; process.stdin.on("data", (c) => (p += c)); process.stdin.on("end", a
   say({ type: "assistant", session_id: sid, message: { content: [{ type: "tool_use", name: "Read", input: {} }, { type: "text", text: "working on: " + p.trim() }] } });
   if (p.includes("SLOW")) await new Promise((r) => setTimeout(r, 30000));
   if (p.includes("CRASH")) { console.error("boom"); process.exit(3); }
-  say({ type: "result", subtype: "success", is_error: false, session_id: sid, result: `done: ${p.trim()} | cwd=${process.cwd()} | args=${a.join(" ")}`, num_turns: 1, duration_ms: 5, total_cost_usd: 0.001 });
+  say({ type: "result", subtype: "success", is_error: false, session_id: sid, result: `done: ${p.trim()} | cwd=${process.cwd()} | args=${a.join(" ")} | env=${process.env.CLAUDE_CODE_EFFORT_LEVEL},${process.env.CLAUDE_CODE_DISABLE_ULTRATHINK}`, num_turns: 1, duration_ms: 5, total_cost_usd: 0.001 });
 });
 if (process.argv.includes("--version")) { console.log("0.0.0 (fake)"); process.exit(0); }

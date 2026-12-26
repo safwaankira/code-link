@@ -39,12 +39,18 @@ Secret blocking works on folder and file **names**, so a secret stored under an 
 
 - Jobs run only in project folders inside the home folder. The home folder itself, dot-folders, Library, Applications, Desktop, Documents and Downloads are blocked.
 - 3 jobs at once (`CODE_LINK_MAX_JOBS`), 120 minutes per job (`CODE_LINK_MAX_MINUTES`).
+- Effort and spending limits per job: `effort` and `max_budget_usd` on `code_run`, with your own defaults and ceilings in `config.json` (see Configure). A job asking for more than your ceiling is refused.
+- If a job that can edit files is already running in the same folder, or one inside or around it, the new job still starts but its result carries a `warning`.
 - Permission modes: `acceptEdits` (default), `plan`, `dontAsk`, `auto`. `bypassPermissions` exists only when the server is started with `CODE_LINK_ALLOW_BYPASS=1`.
 - A folder's own `.claude` settings (hooks, allow rules) load only when a job sets `project_settings: true`. Use that for your own projects, not cloned repos.
 - The folder rule limits where a job starts. It is not a sandbox: Claude Code's permission rules decide what a running job can touch.
 - Each job runs under its own wrapper (`src/runner.js`), so the time limit and exit state hold even if the app restarts the server.
 
 ## Register in the Claude desktop app
+
+```bash
+git clone https://github.com/safwaankira/code-link
+```
 
 Add to `mcpServers` in `claude_desktop_config.json`, then restart the app:
 
@@ -62,13 +68,21 @@ Create `~/.code-link/config.json` to fit your machine (see `config.example.json`
 {
   "apps": ["Google Chrome"],
   "secretDirs": [".my-agent", "Library/Application Support/MyAgentApp"],
-  "protectDirs": ["Library/Application Support/MyAgentApp"]
+  "protectDirs": ["Library/Application Support/MyAgentApp"],
+  "jobs": { "effort": "medium", "maxEffort": "high", "maxBudgetUsd": 5, "keepDays": 30 }
 }
 ```
 
 - `apps`: extra apps `restart_app` may quit and reopen (Claude is always allowed).
 - `secretDirs`: extra folders, relative to your home folder, that evolved actions can never read or write.
 - `protectDirs`: extra folders that Claude Code jobs can never write, e.g. another agent's data.
+- `jobs.effort`: default effort for jobs (`low`, `medium`, `high`, `xhigh`, `max`). `jobs.maxEffort`: the highest a job may ask for.
+- `jobs.maxBudgetUsd`: default and highest spend per job, in US dollars. It is passed to Claude Code as `--max-budget-usd`, which stops the job once it is reached, so a job can end slightly above it. It applies to each job, so a follow-up with `code_continue` starts a new limit.
+- `jobs.keepDays`: finished job logs older than this are deleted (default 30, `0` keeps them all). A deleted job can't be continued.
+
+With `maxEffort` set, the `ultrathink` keyword is switched off in jobs too.
+
+If the file can't be read, or has an unknown or invalid setting, jobs and approved Mac Link actions are refused until you fix it, so a typo never means "no limit". Restart the app after changing the file.
 
 ## Test
 

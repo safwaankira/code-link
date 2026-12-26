@@ -17,8 +17,24 @@ for (const d of Object.values(DIR)) fs.mkdirSync(d, { recursive: true, mode: 0o7
 const ROOT = fs.realpathSync.native(TEST("CODE_LINK_ROOT") || HOME);
 const CONFIG = TEST("CODE_LINK_TEST_CONFIG") || path.join(HOME, "Library/Application Support/Claude/claude_desktop_config.json");
 // Optional per-machine settings in ~/.code-link/config.json (see README): extra apps, secret folders and write-protected folders.
-const USER = (() => { try { return JSON.parse(fs.readFileSync(path.join(DATA, "config.json"), "utf8")) || {}; } catch { return {}; } })();
-const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x && !x.includes("..") && !path.isAbsolute(x)) : []);
+// If the file exists but can't be read as settings, CONFIG_ERROR says so and Claude Code jobs are refused, because its limits are unknown.
+// Approved Mac Link actions are refused too, because the secret folders you listed would be missing from their sandbox.
+export let CONFIG_ERROR = null;
+export const USER = (() => {
+  const f = path.join(DATA, "config.json");
+  try { fs.lstatSync(f); } catch (e) { if (e.code === "ENOENT") return {}; } // no file at all; a dangling link still counts as a file
+  try {
+    const v = JSON.parse(fs.readFileSync(f, "utf8"));
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("it must hold a JSON object");
+    const known = ["apps", "secretDirs", "protectDirs", "jobs"], extra = Object.keys(v).filter((k) => !known.includes(k));
+    if (extra.length) throw new Error(`unknown setting ${extra.join(", ")} (use ${known.join(", ")})`);
+    for (const k of ["apps", "secretDirs", "protectDirs"]) if (v[k] !== undefined && !(Array.isArray(v[k]) && v[k].every((x) => typeof x === "string" && x))) throw new Error(`${k} must be a list of names`);
+    for (const k of ["secretDirs", "protectDirs"]) for (const d of v[k] || []) if (path.isAbsolute(d) || d.startsWith("~") || d.split("/").includes("..")) throw new Error(`${k}: "${d}" must be relative to your home folder, like ".my-agent"`);
+    if (v.jobs !== undefined && (!v.jobs || typeof v.jobs !== "object" || Array.isArray(v.jobs))) throw new Error("jobs must be an object");
+    return v;
+  } catch (e) { CONFIG_ERROR = `could not read config.json: ${e.message}`; return {}; }
+})();
+const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x && !x.includes("..") && !path.isAbsolute(x)).map((x) => x.replace(/\/+$/, "")) : []);
 const APPS = [...new Set(["Claude", ...(Array.isArray(USER.apps) ? USER.apps.filter((x) => typeof x === "string" && /^[\w .\-]{1,60}$/.test(x)) : [])])];
 const BLOCKED_TOP = new Set(["library", "applications", "desktop", "documents", "downloads"]);
 // Evolved actions can never read or write these, whatever they declare.
@@ -101,7 +117,7 @@ export function jobSandboxProfile() {
   if (!IS_MAC) return null;
   // Fail closed: on a Mac, a job never runs without its sandbox.
   if (!fs.existsSync("/usr/bin/sandbox-exec")) throw new Error("macOS sandbox (sandbox-exec) is unavailable; refusing to start the job");
-  const deny = [INSTALL, MAC, ...mcpServerCodeDirs(), path.join(HOME, "Library/Application Support/Claude"), path.join(HOME, "Library/LaunchAgents"), path.join(DATA, "config.json"), ...PROTECT_DIRS.map((d) => path.join(HOME, d))];
+  const deny = [INSTALL, MAC, path.join(DATA, "jobs"), ...mcpServerCodeDirs(), path.join(HOME, "Library/Application Support/Claude"), path.join(HOME, "Library/LaunchAgents"), path.join(DATA, "config.json"), ...PROTECT_DIRS.map((d) => path.join(HOME, d))];
   const L = ["(version 1)", "(allow default)", ...[...new Set(deny)].map((d) => `(deny file-write* (subpath ${JSON.stringify(d)}))`)];
   // Claude Code must be able to save its own sessions, wherever its config folder has been pointed (later rules win).
   const cfg = process.env.CLAUDE_CONFIG_DIR;
@@ -216,6 +232,7 @@ export function sandboxProfile(m, scratch, node) {
 
 // Runs one approved evolved action in its own process, sandboxed on macOS. Refuses if the file no longer matches what the user approved.
 export function runEvolved(name, args) {
+  if (CONFIG_ERROR) throw new Error(`fix ~/.code-link/config.json, then restart the app: ${CONFIG_ERROR}`);
   const a = evolvedActions().find((x) => x.name === name);
   if (!a) throw new Error(`no such action: ${name}`);
   let code; try { code = fs.readFileSync(a.file, "utf8"); } catch { throw new Error("action file is missing"); }
